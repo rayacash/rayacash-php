@@ -640,6 +640,55 @@ final class RequestsTest extends TestCase
             Fixtures::INVOICE_ISSUED,
             'una lista',
         ];
+        $merchant = ['name' => 'Panadería Ejemplo', 'descriptor' => 'X', 'tax_id' => '1'];
+        yield 'payments->merchants->create' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->create($merchant),
+            Fixtures::PAYMENT_MERCHANT_PENDING,
+            'un merchant',
+        ];
+        // El merchant de una cuenta conectada es un User: no es un merchant.
+        yield 'payments->merchants->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->retrieve(
+                Fixtures::MERCHANT_ID,
+            ),
+            Fixtures::USER,
+            'un merchant',
+        ];
+        yield 'payments->merchants->update' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->update(
+                Fixtures::MERCHANT_ID,
+                ['name' => 'Panadería Ejemplo'],
+            ),
+            Fixtures::PSP_CUSTOMER_ACTIVE,
+            'un merchant',
+        ];
+        yield 'payments->merchants->deactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->deactivate(
+                Fixtures::MERCHANT_ID,
+            ),
+            Fixtures::MERCHANT_LIST,
+            'un merchant',
+        ];
+        yield 'payments->merchants->reactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->reactivate(
+                Fixtures::MERCHANT_ID,
+            ),
+            Fixtures::INVOICE_ISSUED,
+            'un merchant',
+        ];
+        yield 'payments->merchants->list' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->list(),
+            Fixtures::MERCHANT_ACTIVE,
+            'una lista',
+        ];
+        // Y al revés: un merchant donde se esperaba un pago.
+        yield 'payments->create con merchant' => [
+            static fn(RayaClient $client): mixed => $client->payments->create(
+                ['amount' => 8500, 'merchant' => Fixtures::MERCHANT_ID],
+            ),
+            Fixtures::MERCHANT_ACTIVE,
+            'un pago',
+        ];
     }
 
     /**

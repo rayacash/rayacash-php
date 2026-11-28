@@ -46,6 +46,9 @@ use RayaCash\Service\UserService;
  * saldo, van con tu clave secreta, como el resto de la API. `$client->oauth->token()` no necesita
  * clave.
  *
+ * Si cobrás en nombre de empresas que son tus clientes, `$client->payments->merchants` las da de
+ * alta (los merchants), y cada pago con merchant sale con un CVU a nombre de su descriptor.
+ *
  * Si tu cuenta de empresa tiene Raya PSP activado, `$client->psp` les da a tus clientes una
  * cuenta con un CVU a su nombre y transfiere en su nombre, con tu clave secreta.
  *
@@ -74,7 +77,10 @@ class RayaClient
     /** Enviar pesos y consultar las transferencias enviadas y recibidas. */
     public readonly TransferService $transfers;
 
-    /** Cobrar por transferencia, con un CVU exclusivo por pago. */
+    /**
+     * Cobrar por transferencia, con un CVU exclusivo por pago (y, con `merchants`, en nombre de
+     * las empresas que son tus clientes).
+     */
     public readonly PaymentService $payments;
 
     /** Canjear el code de una cuenta que conectó tu aplicación por su access_token. */

@@ -7,6 +7,7 @@ namespace RayaCash\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\PspCustomer;
 use RayaCash\PspTransfer;
 use RayaCash\RayaCash;
@@ -310,6 +311,58 @@ final class PaginationTest extends TestCase
         self::assertFalse($next->has_more);
         self::assertSame(
             [['status' => 'rejected'], ['status' => 'rejected', 'cursor' => 'c3']],
+            $this->queries(),
+        );
+        self::assertSame(['Bearer ' . Fixtures::TEST_KEY], $this->authorizations());
+    }
+
+    /**
+     * Los merchants: se recorren por su propia ruta (/v1/payments/merchants, no la de los pagos),
+     * con el mismo status, el mismo limit y las mismas opciones (con autoPagingIter() y con el
+     * estilo global), y cada elemento es un Merchant.
+     */
+    public function testMerchantsWalkEveryPage(): void
+    {
+        $this->api->add(200, Fixtures::merchantPage(['mch_1', 'mch_2'], 'c1'));
+        $this->api->add(200, Fixtures::merchantPage(['mch_3', 'mch_4'], 'c2'));
+        $this->api->add(200, Fixtures::merchantPage(['mch_5'], null));
+        $page = $this->api->client()->payments->merchants->list(
+            ['status' => 'inactive', 'limit' => 2],
+            ['api_key' => Fixtures::OTHER_KEY],
+        );
+        $ids = [];
+        $classes = [];
+        foreach ($page->autoPagingIter() as $index => $merchant) {
+            $ids[$index] = $merchant->id;
+            $classes[] = $merchant::class;
+        }
+        self::assertSame(['mch_1', 'mch_2', 'mch_3', 'mch_4', 'mch_5'], $ids);
+        self::assertSame(array_fill(0, 5, Merchant::class), $classes);
+        foreach ($this->api->requests as $request) {
+            self::assertSame('/v1/payments/merchants', $request->path);
+        }
+        self::assertSame(
+            [
+                ['status' => 'inactive', 'limit' => '2'],
+                ['status' => 'inactive', 'limit' => '2', 'cursor' => 'c1'],
+                ['status' => 'inactive', 'limit' => '2', 'cursor' => 'c2'],
+            ],
+            $this->queries(),
+        );
+        self::assertSame(['Bearer ' . Fixtures::OTHER_KEY], $this->authorizations());
+
+        // Con el estilo global, página por página con nextPage().
+        RayaCash::setApiKey(Fixtures::TEST_KEY);
+        RayaCash::setHttpClient($this->api);
+        $this->api->requests = [];
+        $this->api->add(200, Fixtures::merchantPage(['mch_6'], 'c3'));
+        $this->api->add(200, Fixtures::merchantPage(['mch_7'], null));
+        $first = Merchant::list(['status' => 'active']);
+        $next = $first->nextPage();
+        self::assertSame(['mch_6', 'mch_7'], [$first->data[0]->id, $next->data[0]->id]);
+        self::assertFalse($next->has_more);
+        self::assertSame(
+            [['status' => 'active'], ['status' => 'active', 'cursor' => 'c3']],
             $this->queries(),
         );
         self::assertSame(['Bearer ' . Fixtures::TEST_KEY], $this->authorizations());

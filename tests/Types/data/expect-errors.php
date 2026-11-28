@@ -26,6 +26,7 @@ use RayaCash\Checkout;
 use RayaCash\ConnectOrder;
 use RayaCash\IdentityVerification;
 use RayaCash\Invoice;
+use RayaCash\Merchant;
 use RayaCash\Payment;
 use RayaCash\PspCustomer;
 use RayaCash\RayaClient;
@@ -248,6 +249,41 @@ function expectErrors(RayaClient $client, Payment $payment, ?string $header, str
     // Invoice::create() (estilo global) también exige la clave.
     // error: argument.type: Parameter #2 $options
     Invoice::create(['dni' => '12345678', 'amount' => 15000], []);
+
+    // Los merchants: name, descriptor y tax_id son obligatorios…
+    // error: argument.type: Parameter #1 $params
+    $client->payments->merchants->create(['name' => 'Ejemplo', 'descriptor' => 'EJEMPLO']);
+
+    // …y el CUIT o CUIL va como string: '30715986423'.
+    // error: argument.type: Parameter #1 $params
+    $client->payments->merchants->create(['name' => 'x', 'descriptor' => 'X', 'tax_id' => 1]);
+
+    // update cambia name o descriptor, siempre como string.
+    // error: argument.type: Parameter #2 $params
+    $client->payments->merchants->update('mch_x', ['name' => 1042]);
+
+    // update necesita los parámetros (aunque sean []).
+    // error: arguments.count: MerchantService::update() invoked with 1 parameter
+    $client->payments->merchants->update('mch_x');
+
+    // Los filtros de la lista son los de la API: pending no es un estado visible de un merchant.
+    // error: argument.type: Parameter #1 $params
+    $client->payments->merchants->list(['status' => 'pending']);
+
+    // merchant, en un pago, es el id (mch_…), no el Merchant entero.
+    $merchant = Merchant::retrieve('mch_x');
+    // error: argument.type: Parameter #1 $params
+    $client->payments->create(['amount' => 8500, 'merchant' => $merchant]);
+
+    // Por id, con el estilo global, es Merchant::deactivateById(): deactivate() es del merchant
+    // que ya tenés.
+    // error: method.staticCall: RayaCash\Merchant::deactivate()
+    // error: argument.type: Parameter #1 $options
+    Merchant::deactivate('mch_x');
+
+    // Los campos se documentan de solo lectura (@property-read).
+    // error: assign.propertyReadOnly: Property RayaCash\Merchant::$descriptor is not writable
+    $merchant->descriptor = 'OTRO';
 
     // Los nombres de la 1.1.0 (alias deprecados) piden lo mismo que los nuevos: fee es un monto…
     // error: argument.type: Parameter #1 $params

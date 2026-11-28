@@ -928,6 +928,115 @@ final class Fixtures
         'data' => ['object' => self::INVOICE_FAILED],
     ];
 
+    // --- Merchants (api.md › Pagos › Merchants) ---------------------------------------------
+
+    // El del ejemplo de raya.cash/api/payments/merchants: una empresa, con el CUIT de los
+    // ejemplos (su dígito verificador no vale) y el descriptor como lo registró el banco, en
+    // mayúsculas y sin tildes. Las claves, en el orden de la API.
+    public const MERCHANT_ID = 'mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H';
+    public const MERCHANT_PERSON_ID = 'mch_3Jp7Vt1Qw9Kd5Xs2Lb8Nh4Rm';
+    public const MERCHANT_TAX_ID = '30715986423';
+
+    public const MERCHANT_ACTIVE = [
+        'id' => self::MERCHANT_ID,
+        'object' => 'merchant',
+        'name' => 'Panadería Ejemplo',
+        'descriptor' => 'PANADERIA EJEMPLO',
+        'tax_id' => self::MERCHANT_TAX_ID,
+        'status' => 'active',
+        'deactivated_by' => null,
+        'created_at' => '2026-11-27T14:00:00Z',
+    ];
+
+    // El mismo, con el descriptor nuevo (update): los pagos nuevos salen con él.
+    public const MERCHANT_UPDATED = [
+        ...self::MERCHANT_ACTIVE,
+        'descriptor' => 'PANADERIA EJEMPLO CENTRO',
+    ];
+
+    // Desactivado por vos (deactivate): reactivate lo vuelve a active.
+    public const MERCHANT_INACTIVE = [
+        ...self::MERCHANT_ACTIVE,
+        'status' => 'inactive',
+        'deactivated_by' => 'account',
+    ];
+
+    // Desactivado por Raya: no se puede reactivar ni actualizar.
+    public const MERCHANT_DEACTIVATED_BY_RAYA = [
+        ...self::MERCHANT_ACTIVE,
+        'status' => 'inactive',
+        'deactivated_by' => 'raya',
+    ];
+
+    // Una persona, con el CUIL de los ejemplos (su dígito verificador tampoco vale).
+    public const MERCHANT_PERSON = [
+        'id' => self::MERCHANT_PERSON_ID,
+        'object' => 'merchant',
+        'name' => 'María Ejemplo',
+        'descriptor' => 'MARIA EJEMPLO',
+        'tax_id' => '27123456781',
+        'status' => 'active',
+        'deactivated_by' => null,
+        'created_at' => '2026-11-26T18:30:00Z',
+    ];
+
+    public const MERCHANT_LIST = [
+        'object' => 'list',
+        'data' => [self::MERCHANT_ACTIVE, self::MERCHANT_PERSON],
+        'has_more' => false,
+        'next_cursor' => null,
+    ];
+
+    // Un pago con merchant (desde la 1.5.0): el CVU sale a nombre del descriptor del merchant y
+    // el pago trae su id en merchant, justo después de payer (uno sin merchant lo trae en null).
+    // Los PAYMENT_* de arriba son de antes de que la API sumara el campo: no lo traen, como el
+    // replay de una Idempotency-Key o un webhook reenviado.
+    public const PAYMENT_MERCHANT_ID = '7b3e9d2c-5f14-4a6e-9c81-2d47f0a8b635';
+
+    public const PAYMENT_MERCHANT_PENDING = [
+        'id' => self::PAYMENT_MERCHANT_ID,
+        'object' => 'payment',
+        'status' => 'pending',
+        'amount' => 8500,
+        'amount_received' => null,
+        'currency' => 'ARS',
+        'description' => 'Pedido #2077',
+        'external_reference' => 'pedido-2077',
+        'bank_transfer' => ['cvu' => '0000123346218970532214', 'alias' => 'trigo.nube.faro'],
+        'checkout_url' => 'https://raya.cash/payments/' . self::PAYMENT_MERCHANT_ID,
+        'return_url' => null,
+        'payer' => null,
+        'merchant' => self::MERCHANT_ID,
+        'failure_code' => null,
+        'metadata' => ['pedido' => '2077'],
+        'expires_at' => '2026-11-28T15:00:00Z',
+        'paid_at' => null,
+        'refunded_at' => null,
+        'created_at' => '2026-11-27T15:00:00Z',
+    ];
+
+    public const PAYMENT_MERCHANT_SUCCEEDED = [
+        ...self::PAYMENT_MERCHANT_PENDING,
+        'status' => 'succeeded',
+        'amount_received' => 8500,
+        'payer' => [
+            'name' => 'María Ejemplo',
+            'tax_id' => '27123456781',
+            'account' => '0000123300602983525937',
+        ],
+        'paid_at' => '2026-11-27T15:04:31Z',
+    ];
+
+    public const EVENT_PAYMENT_MERCHANT_SUCCEEDED = [
+        'id' => 'evt_2Kt8Wm5Qz1Xb7Nc4Hv9Lr3Jd',
+        'object' => 'event',
+        'type' => 'payment.succeeded',
+        'api_version' => '2026-10-23',
+        'created_at' => '2026-11-27T15:04:31Z',
+        'livemode' => true,
+        'data' => ['object' => self::PAYMENT_MERCHANT_SUCCEEDED],
+    ];
+
     // --- Sandbox (api.md › Sandbox) ---------------------------------------------------------
 
     // Los de tests/fixtures_sandbox.py de rayacash-python: la forma de las respuestas reales de
@@ -1043,6 +1152,39 @@ final class Fixtures
         'created_at' => '2026-11-11T14:43:02Z',
         'livemode' => false,
         'data' => ['object' => self::SANDBOX_PAYMENT_SUCCEEDED],
+    ];
+
+    // Un merchant de un sandbox: el mismo objeto que en la cuenta real, active al instante (el
+    // sandbox no verifica el descriptor con el banco).
+    public const SANDBOX_MERCHANT_ID = 'mch_5Wq1Hz8Kc3Nv6Tb9Rd2Lx7Py';
+
+    public const SANDBOX_MERCHANT = [
+        ...self::MERCHANT_ACTIVE,
+        'id' => self::SANDBOX_MERCHANT_ID,
+        'created_at' => '2026-11-11T14:40:00Z',
+    ];
+
+    // Un pago de prueba con merchant: el mismo CVU de prueba que los demás, con su id en merchant.
+    public const SANDBOX_PAYMENT_MERCHANT_PENDING = [
+        'id' => self::SANDBOX_PAYMENT_ID,
+        'object' => 'payment',
+        'status' => 'pending',
+        'amount' => 2500,
+        'amount_received' => null,
+        'currency' => 'ARS',
+        'description' => 'Pedido 1043',
+        'external_reference' => 'pedido-1043',
+        'bank_transfer' => ['cvu' => '0000000271940365218453', 'alias' => self::SANDBOX_ALIAS],
+        'checkout_url' => 'https://raya.cash/sandbox/pay/' . self::SANDBOX_PAYMENT_ID,
+        'return_url' => null,
+        'payer' => null,
+        'merchant' => self::SANDBOX_MERCHANT_ID,
+        'failure_code' => null,
+        'metadata' => [],
+        'expires_at' => '2026-11-12T14:42:33Z',
+        'paid_at' => null,
+        'refunded_at' => null,
+        'created_at' => '2026-11-11T14:42:34Z',
     ];
 
     private function __construct() {}
@@ -1163,6 +1305,30 @@ final class Fixtures
             'object' => 'list',
             'data' => array_map(
                 static fn(string $id): array => [...self::INVOICE_ISSUED, 'id' => $id],
+                $ids,
+            ),
+            'has_more' => $nextCursor !== null,
+            'next_cursor' => $nextCursor,
+        ];
+    }
+
+    /**
+     * Una página de merchants (copias de MERCHANT_ACTIVE con esos ids).
+     *
+     * @param list<string> $ids
+     * @return array{
+     *     object: 'list',
+     *     data: list<array<string, mixed>>,
+     *     has_more: bool,
+     *     next_cursor: string|null,
+     * }
+     */
+    public static function merchantPage(array $ids, ?string $nextCursor): array
+    {
+        return [
+            'object' => 'list',
+            'data' => array_map(
+                static fn(string $id): array => [...self::MERCHANT_ACTIVE, 'id' => $id],
                 $ids,
             ),
             'has_more' => $nextCursor !== null,
