@@ -24,6 +24,7 @@ use RayaCash\IdentityVerification;
 use RayaCash\IdentityVerificationFiles;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
 use RayaCash\PspBalance;
@@ -38,7 +39,7 @@ use RayaCash\Transfer;
 use RayaCash\User;
 use RayaCash\Util\Uuid;
 
-/** Los 36 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
+/** Los 42 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
 final class EndpointsTest extends TestCase
 {
     private const IDEMPOTENCY_KEY = '9b2f6c4e-1d3a-4e8b-a5c7-0f9e8d7c6b5a';
@@ -3396,6 +3397,941 @@ final class EndpointsTest extends TestCase
         self::assertCount(2, $this->api->requests);
     }
 
+    // --- Merchants: cobrar en nombre de tus clientes, con la clave secreta ---------------------
+
+    /**
+     * POST /v1/payments/merchants: el body en el orden de la API (publicapi/merchant_params.py:
+     * name, descriptor y tax_id), no en el de tu array, con una Idempotency-Key por llamada.
+     * Vuelve 201 con el merchant active y el descriptor como lo registró el banco.
+     */
+    public function testMerchantCreate(): void
+    {
+        $this->api->add(201, Fixtures::MERCHANT_ACTIVE);
+        $merchant = $this->api->client()->payments->merchants->create([
+            'tax_id' => Fixtures::MERCHANT_TAX_ID,
+            'descriptor' => 'Panadería Ejemplo',
+            'name' => 'Panadería Ejemplo',
+        ]);
+        self::assertSame(Merchant::class, $merchant::class);
+        self::assertSame(
+            [Fixtures::MERCHANT_ID, 'Panadería Ejemplo', 'PANADERIA EJEMPLO'],
+            [$merchant->id, $merchant->name, $merchant->descriptor],
+        );
+        self::assertSame(
+            [Fixtures::MERCHANT_TAX_ID, Merchant::STATUS_ACTIVE, null],
+            [$merchant->tax_id, $merchant->status, $merchant->deactivated_by],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/payments/merchants'],
+            [$request->method, $request->url],
+        );
+        // El JSON en ASCII, como json.dumps: la í viaja escapada, como la escribe json_encode().
+        $name = json_encode('Panadería Ejemplo', JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('í', $name);
+        self::assertSame(
+            '{"name":' . $name . ',"descriptor":' . $name . ',"tax_id":"30715986423"}',
+            $request->body,
+        );
+        self::assertSame(
+            [
+                'name' => 'Panadería Ejemplo',
+                'descriptor' => 'Panadería Ejemplo',
+                'tax_id' => Fixtures::MERCHANT_TAX_ID,
+            ],
+            $this->api->lastJson(),
+        );
+        self::assertSame('application/json', $request->header('content-type'));
+        // Con tu clave secreta, y sin clave propia, un UUID v4 para esta llamada.
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        $key = $request->header('idempotency-key') ?? '';
+        self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        $response = $merchant->getLastResponse();
+        self::assertNotNull($response);
+        self::assertSame([$key, 201], [$response->idempotencyKey, $response->httpStatus]);
+
+        // Con tu clave: la misma en el header y en la respuesta.
+        $this->api->add(201, Fixtures::MERCHANT_ACTIVE);
+        $merchant = $this->api->client()->payments->merchants->create(
+            ['name' => 'Panadería Ejemplo', 'descriptor' => 'PANADERIA EJEMPLO', 'tax_id' => '1'],
+            ['idempotency_key' => 'alta-merchant-1042'],
+        );
+        self::assertSame('alta-merchant-1042', $this->api->last()->header('idempotency-key'));
+        self::assertSame('alta-merchant-1042', $merchant->getLastResponse()?->idempotencyKey);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * Lo que nunca puede andar falla antes de mandar nada: un parámetro que no es de la API, la
+     * clave entre los parámetros y un name, un descriptor o un tax_id que no son strings (también
+     * si faltan), con el mismo texto que en Node.
+     */
+    public function testMerchantCreateRejectsWhatCannotWork(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        $valid = [
+            'name' => 'Panadería Ejemplo',
+            'descriptor' => 'PANADERIA EJEMPLO',
+            'tax_id' => Fixtures::MERCHANT_TAX_ID,
+        ];
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->create(['Panadería Ejemplo', 'PANADERIA EJEMPLO']),
+            'payments->merchants->create recibe un array con los nombres de los parámetros, como '
+                . "['name' => 'Panadería Ejemplo', 'descriptor' => 'PANADERIA EJEMPLO', 'tax_id' "
+                . "=> '30715986423'], no una lista.",
+        );
+        // El body es name, descriptor y tax_id, nada más: el status sale de la API.
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->create([...$valid, 'status' => 'active']),
+            'payments->merchants->create no acepta "status": los parámetros son name, descriptor '
+                . 'y tax_id.',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->create(
+                // @phpstan-ignore argument.type (a propósito: tax_id en camelCase)
+                ['name' => 'x', 'descriptor' => 'X', 'taxId' => Fixtures::MERCHANT_TAX_ID],
+            ),
+            'no acepta "taxId" (¿quisiste decir tax_id?)',
+        );
+        foreach (['idempotency_key', 'idempotencyKey'] as $name) {
+            self::assertThrows(
+                \TypeError::class,
+                static fn() => $merchants->create([...$valid, $name => 'k']),
+                "payments->merchants->create no acepta {$name} entre los parámetros: va en las "
+                    . 'opciones',
+            );
+        }
+        // Un CUIT como número (el de una columna INT) o que falta: el texto dice qué va.
+        $taxId = 'tax_id tiene que ser un string con el CUIT o CUIL del merchant, 11 dígitos sin '
+            . 'guiones (como "30715986423"), no ';
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->create([...$valid, 'tax_id' => 30715986423]),
+        );
+        self::assertSame("{$taxId}int.", $error->getMessage());
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (a propósito: falta tax_id)
+            static fn() => $merchants->create(['name' => 'x', 'descriptor' => 'X']),
+        );
+        self::assertSame("{$taxId}null.", $error->getMessage());
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->create([...$valid, 'name' => ['Panadería', 'Ejemplo']]),
+        );
+        self::assertSame(
+            'name tiene que ser un string con el nombre del merchant, no array.',
+            $error->getMessage(),
+        );
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (a propósito: sin parámetros)
+            static fn() => $merchants->create([]),
+        );
+        self::assertSame(
+            'name tiene que ser un string con el nombre del merchant, no null.',
+            $error->getMessage(),
+        );
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->create([...$valid, 'descriptor' => null]),
+        );
+        self::assertSame(
+            'descriptor tiene que ser un string con el descriptor del merchant (el nombre que ve '
+                . 'quien paga), no null.',
+            $error->getMessage(),
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->create($valid, ['idempotencyKey' => 'k']),
+            'options no acepta "idempotencyKey" (¿quisiste decir idempotency_key?)',
+        );
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $merchants->create($valid, ['idempotency_key' => 'con espacios']),
+            'idempotency_key tiene que tener de 1 a 255 caracteres ASCII visibles',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * Los largos, los caracteres del descriptor, los nombres reservados y el CUIT o CUIL los
+     * valida la API, no el SDK: llegan tal como vinieron y vuelven con el campo en getParam().
+     */
+    public function testMerchantCreateLeavesTheRulesToTheApi(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        $cases = [
+            [
+                ['name' => '   ', 'descriptor' => 'PANADERIA EJEMPLO', 'tax_id' => '30715986423'],
+                'name',
+                'name tiene que tener de 2 a 120 caracteres, en una sola línea.',
+            ],
+            [
+                ['name' => 'Ejemplo', 'descriptor' => 'LOCAL 123456', 'tax_id' => '30715986423'],
+                'descriptor',
+                'descriptor tiene que tener de 3 a 40 caracteres (letras, números, espacios y . & '
+                    . '-), al menos una letra y ningún número de 6 cifras o más.',
+            ],
+            [
+                ['name' => 'Ejemplo', 'descriptor' => 'BANCO NACION', 'tax_id' => '30715986423'],
+                'descriptor',
+                'descriptor no puede incluir «BANCO NACION»: es un nombre reservado.',
+            ],
+            [
+                ['name' => 'Ejemplo', 'descriptor' => 'EJEMPLO', 'tax_id' => '30-71598642-3'],
+                'tax_id',
+                'tax_id tiene que ser un CUIL o CUIT válido: 11 dígitos, sin guiones.',
+            ],
+        ];
+        foreach ($cases as [$params, $field, $message]) {
+            $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => $field]);
+            $error = self::assertThrows(
+                InvalidRequestException::class,
+                static fn() => $merchants->create($params),
+                $message,
+                'PARAMETER_INVALID',
+            );
+            self::assertSame($field, $error->getParam());
+            self::assertSame($params, $this->api->lastJson());
+        }
+        self::assertCount(4, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Un 503 que se puede reintentar (TEMPORARILY_UNAVAILABLE, con Retry-After: 5) sale otra vez
+     * con la misma Idempotency-Key y el mismo body. BANK_UNAVAILABLE llega con Retry-After: 120
+     * (más de los 60 s que espera el SDK): una sola request, con la clave en el error, porque
+     * reintentar sería otro intento con el banco. El tope diario de altas (429 con data.limit en
+     * daily) con un Retry-After de más de 60 s y API_UNAVAILABLE tampoco se reintentan (con 60 s
+     * o menos, el tope diario se reintenta como cualquier 429: ver el test de abajo).
+     */
+    public function testMerchantCreateRetries(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        $params = [
+            'name' => 'Panadería Ejemplo',
+            'descriptor' => 'PANADERIA EJEMPLO',
+            'tax_id' => Fixtures::MERCHANT_TAX_ID,
+        ];
+        $this->api->addError(503, 'TEMPORARILY_UNAVAILABLE', headers: ['Retry-After' => '5']);
+        $this->api->add(201, Fixtures::MERCHANT_ACTIVE);
+        $merchant = $merchants->create($params);
+        self::assertSame(Merchant::STATUS_ACTIVE, $merchant->status);
+        self::assertSame([5.0], $this->sleeps);
+        [$first, $second] = $this->api->requests;
+        self::assertSame($first->header('idempotency-key'), $second->header('idempotency-key'));
+        self::assertSame($first->body, $second->body);
+
+        $this->api->addError(
+            503,
+            'BANK_UNAVAILABLE',
+            'No pudimos verificar el descriptor con el banco. Probá más tarde.',
+            null,
+            ['Retry-After' => '120'],
+        );
+        $error = self::assertThrows(
+            ApiException::class,
+            static fn() => $merchants->create($params, ['idempotency_key' => 'alta-1']),
+            errorCode: 'BANK_UNAVAILABLE',
+        );
+        self::assertSame(ApiException::class, $error::class);
+        self::assertSame([503, 120.0], [$error->getHttpStatus(), $error->getRetryAfter()]);
+        self::assertSame('alta-1', $error->getIdempotencyKey());
+        self::assertCount(3, $this->api->requests);
+
+        $this->api->addError(
+            429,
+            'RATE_LIMITED',
+            'Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.',
+            ['limit' => 'daily'],
+            ['Retry-After' => '41234'],
+        );
+        $error = self::assertThrows(
+            RateLimitException::class,
+            static fn() => $merchants->create($params),
+            errorCode: 'RATE_LIMITED',
+        );
+        self::assertSame(41234.0, $error->getRetryAfter());
+        self::assertSame(['limit' => 'daily'], $error->getData());
+        $this->api->addError(503, 'API_UNAVAILABLE');
+        self::assertThrows(
+            ApiException::class,
+            static fn() => $merchants->create($params),
+            errorCode: 'API_UNAVAILABLE',
+        );
+        self::assertCount(5, $this->api->requests);
+        self::assertSame([5.0], $this->sleeps);
+    }
+
+    /**
+     * El tope diario de altas con un Retry-After de 60 s o menos (la ventana se libera enseguida)
+     * se reintenta solo, como cualquier 429: el SDK espera lo que pide Retry-After y vuelve a
+     * mandar el alta con la misma Idempotency-Key y el mismo body (el 429 no creó nada).
+     */
+    public function testMerchantCreateRetriesTheDailyLimitWithAShortRetryAfter(): void
+    {
+        $this->api->addError(
+            429,
+            'RATE_LIMITED',
+            'Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.',
+            ['limit' => 'daily'],
+            ['Retry-After' => '1'],
+        );
+        $this->api->add(201, Fixtures::MERCHANT_ACTIVE);
+        $merchant = $this->api->client()->payments->merchants->create([
+            'name' => 'Panadería Ejemplo',
+            'descriptor' => 'PANADERIA EJEMPLO',
+            'tax_id' => Fixtures::MERCHANT_TAX_ID,
+        ]);
+        self::assertSame(Merchant::class, $merchant::class);
+        self::assertSame(Fixtures::MERCHANT_ID, $merchant->id);
+        self::assertSame([1.0], $this->sleeps);
+        self::assertCount(2, $this->api->requests);
+        [$first, $second] = $this->api->requests;
+        $key = (string) $first->header('idempotency-key');
+        self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        self::assertSame($key, $second->header('idempotency-key'));
+        self::assertSame($first->body, $second->body);
+        self::assertSame($key, $merchant->getLastResponse()?->idempotencyKey);
+    }
+
+    public function testMerchantRetrieve(): void
+    {
+        $this->api->add(200, Fixtures::MERCHANT_INACTIVE);
+        $merchant = $this->api->client()->payments->merchants->retrieve(Fixtures::MERCHANT_ID);
+        self::assertSame(Merchant::class, $merchant::class);
+        self::assertSame(
+            [Merchant::STATUS_INACTIVE, Merchant::DEACTIVATED_BY_ACCOUNT],
+            [$merchant->status, $merchant->deactivated_by],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['GET', '/v1/payments/merchants/' . Fixtures::MERCHANT_ID],
+            [$request->method, $request->path],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertNull($request->header('idempotency-key'));
+        self::assertNull($request->header('content-type'));
+        self::assertNull($request->body);
+        self::assertSame([], $request->query);
+    }
+
+    /** Los ids, como en el resto: nunca vacíos ni "." o "..", y codificados en la ruta. */
+    public function testMerchantIdsAreEncodedAndNeverEmpty(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        $this->api->addError(404, 'MERCHANT_NOT_FOUND', 'No encontramos ese merchant.');
+        self::assertThrows(
+            NotFoundException::class,
+            static fn() => $merchants->retrieve('../reactivate'),
+            'No encontramos ese merchant.',
+            'MERCHANT_NOT_FOUND',
+        );
+        self::assertSame('/v1/payments/merchants/..%2Freactivate', $this->api->last()->path);
+        $calls = [
+            static fn(string $id): mixed => $merchants->retrieve($id),
+            static fn(string $id): mixed => $merchants->update($id, ['name' => 'Ejemplo']),
+            static fn(string $id): mixed => $merchants->deactivate($id),
+            static fn(string $id): mixed => $merchants->reactivate($id),
+            static fn(string $id): mixed => Merchant::constructFrom(
+                ['object' => 'merchant', 'id' => $id],
+            )->deactivate(),
+        ];
+        $invalid = [
+            ['   ', 'merchantId no puede estar vacío.'],
+            ['.', 'merchantId no puede ser "." ni "..".'],
+            ['..', 'merchantId no puede ser "." ni "..".'],
+        ];
+        foreach ($calls as $call) {
+            foreach ($invalid as [$id, $message]) {
+                self::assertThrows(\ValueError::class, static fn() => $call($id), $message);
+            }
+        }
+        foreach (array_slice($calls, 0, 4) as $call) {
+            self::assertThrows(
+                \ValueError::class,
+                static fn() => $call(''),
+                'merchantId no puede estar vacío.',
+            );
+        }
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $merchants->retrieve('mch_x', ['idempotency_key' => 'k']),
+            'La Idempotency-Key solo va en los POST.',
+        );
+        self::assertCount(1, $this->api->requests);
+    }
+
+    public function testMerchantList(): void
+    {
+        $this->api->add(200, Fixtures::MERCHANT_LIST);
+        $merchants = $this->api->client()->payments->merchants;
+        // Los filtros en cualquier orden: la query sale en el de la API.
+        $page = $merchants->list(['cursor' => 'c1', 'limit' => 50, 'status' => 'active']);
+        self::assertSame(ListObject::class, $page::class);
+        $classes = [];
+        foreach ($page as $merchant) {
+            $classes[] = $merchant::class;
+        }
+        self::assertSame([Merchant::class, Merchant::class], $classes);
+        self::assertSame(
+            [Fixtures::MERCHANT_ID, Fixtures::MERCHANT_PERSON_ID],
+            [$page->data[0]->id, $page->data[1]->id],
+        );
+        self::assertFalse($page->has_more);
+        self::assertNull($page->next_cursor);
+        $request = $this->api->last();
+        self::assertSame(['GET', '/v1/payments/merchants'], [$request->method, $request->path]);
+        self::assertSame(
+            'https://api.raya.cash/v1/payments/merchants?status=active&limit=50&cursor=c1',
+            $request->url,
+        );
+        self::assertNull($request->body);
+        self::assertNull($request->header('idempotency-key'));
+        // Sin filtros, la URL pelada.
+        $this->api->add(200, Fixtures::MERCHANT_LIST);
+        $merchants->list();
+        self::assertSame('https://api.raya.cash/v1/payments/merchants', $this->api->last()->url);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    public function testMerchantListRejectsWhatCannotWork(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        // Sin filtro por CUIT o CUIL: sería un dato personal en la URL. Ni por fecha.
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->list(['tax_id' => Fixtures::MERCHANT_TAX_ID]),
+            'payments->merchants->list no acepta "tax_id": los parámetros son status, limit y '
+                . 'cursor.',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->list(['created_gte' => '2026-11-01T00:00:00-03:00']),
+            'payments->merchants->list no acepta "created_gte"',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->list(['limit' => 1.5]),
+            'limit no acepta un float.',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->list(['status' => true]),
+            'status no puede ser un bool.',
+        );
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $merchants->list([], ['idempotency_key' => 'k']),
+            'La Idempotency-Key solo va en los POST.',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * POST /v1/payments/merchants/:id: name y descriptor, en el orden de la API y solo los que
+     * vinieron (un null no viaja; sin ninguno, el body es {}), con una Idempotency-Key por
+     * llamada.
+     */
+    public function testMerchantUpdate(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        $path = '/v1/payments/merchants/' . Fixtures::MERCHANT_ID;
+        $this->api->add(200, Fixtures::MERCHANT_UPDATED);
+        $merchant = $merchants->update(
+            Fixtures::MERCHANT_ID,
+            ['descriptor' => 'PANADERIA EJEMPLO CENTRO', 'name' => 'Panadería Ejemplo'],
+        );
+        self::assertSame(Merchant::class, $merchant::class);
+        self::assertSame('PANADERIA EJEMPLO CENTRO', $merchant->descriptor);
+        $request = $this->api->last();
+        self::assertSame(['POST', $path], [$request->method, $request->path]);
+        $name = json_encode('Panadería Ejemplo', JSON_THROW_ON_ERROR); // la í, escapada
+        self::assertSame(
+            '{"name":' . $name . ',"descriptor":"PANADERIA EJEMPLO CENTRO"}',
+            $request->body,
+        );
+        self::assertSame('application/json', $request->header('content-type'));
+        self::assertMatchesRegularExpression(
+            self::UUID_V4,
+            $request->header('idempotency-key') ?? '',
+        );
+
+        // Solo lo que vino: un null no viaja, y sin nada el body es {} (no cambia nada).
+        $this->api->add(200, Fixtures::MERCHANT_UPDATED);
+        $this->api->add(200, Fixtures::MERCHANT_ACTIVE);
+        $merchants->update(
+            Fixtures::MERCHANT_ID,
+            ['name' => null, 'descriptor' => 'PANADERIA EJEMPLO CENTRO'],
+            ['idempotency_key' => 'cambio-descriptor-1'],
+        );
+        self::assertSame('{"descriptor":"PANADERIA EJEMPLO CENTRO"}', $this->api->last()->body);
+        self::assertSame('cambio-descriptor-1', $this->api->last()->header('idempotency-key'));
+        $merchants->update(Fixtures::MERCHANT_ID, []);
+        self::assertSame('{}', $this->api->last()->body);
+        self::assertSame('application/json', $this->api->last()->header('content-type'));
+        self::assertCount(3, $this->api->requests);
+    }
+
+    /**
+     * Lo que update no acepta falla antes de mandar nada: un parámetro que no es name ni
+     * descriptor (el CUIT o CUIL y el status no se cambian acá) y uno que no es un string.
+     */
+    public function testMerchantUpdateRejectsWhatCannotWork(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        foreach (['tax_id', 'status'] as $name) {
+            self::assertThrows(
+                \TypeError::class,
+                static fn() => $merchants->update(Fixtures::MERCHANT_ID, [$name => 'x']),
+                "payments->merchants->update no acepta \"{$name}\": los parámetros son name y "
+                    . 'descriptor.',
+            );
+        }
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->update(Fixtures::MERCHANT_ID, ['PANADERIA EJEMPLO']),
+            'payments->merchants->update recibe un array con los nombres de los parámetros, como '
+                . "['descriptor' => 'PANADERIA EJEMPLO'], no una lista.",
+        );
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $merchants->update(Fixtures::MERCHANT_ID, ['name' => 1042]),
+        );
+        self::assertSame(
+            'name tiene que ser un string con el nombre del merchant, no int.',
+            $error->getMessage(),
+        );
+        $error = self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->update(
+                Fixtures::MERCHANT_ID,
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['descriptor' => ['PANADERIA', 'EJEMPLO']],
+            ),
+        );
+        self::assertSame(
+            'descriptor tiene que ser un string con el descriptor del merchant (el nombre que ve '
+                . 'quien paga), no array.',
+            $error->getMessage(),
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $merchants->update(
+                Fixtures::MERCHANT_ID,
+                ['descriptor' => 'X', 'idempotency_key' => 'k'],
+            ),
+            'payments->merchants->update no acepta idempotency_key entre los parámetros: va en '
+                . 'las opciones',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * Desactivar y reactivar: POST /v1/payments/merchants/:id/deactivate y /reactivate, sin body
+     * y con su Idempotency-Key (una nueva por llamada, si no pasás la tuya).
+     */
+    public function testMerchantDeactivateAndReactivate(): void
+    {
+        $merchants = $this->api->client()->payments->merchants;
+        $base = '/v1/payments/merchants/' . Fixtures::MERCHANT_ID;
+        $this->api->add(200, Fixtures::MERCHANT_INACTIVE);
+        $inactive = $merchants->deactivate(Fixtures::MERCHANT_ID);
+        self::assertSame(Merchant::class, $inactive::class);
+        self::assertSame(
+            [Merchant::STATUS_INACTIVE, Merchant::DEACTIVATED_BY_ACCOUNT],
+            [$inactive->status, $inactive->deactivated_by],
+        );
+        $this->api->add(200, Fixtures::MERCHANT_ACTIVE);
+        $active = $merchants->reactivate(Fixtures::MERCHANT_ID);
+        self::assertSame(
+            [Merchant::STATUS_ACTIVE, null],
+            [$active->status, $active->deactivated_by],
+        );
+        // Repetir una acción que ya se hizo devuelve el merchant igual.
+        $this->api->add(200, Fixtures::MERCHANT_ACTIVE);
+        $merchants->reactivate(Fixtures::MERCHANT_ID, ['idempotency_key' => 'reactivar-1']);
+        $paths = [];
+        $keys = [];
+        foreach ($this->api->requests as $request) {
+            $paths[] = "{$request->method} {$request->path}";
+            $keys[] = $request->header('idempotency-key') ?? '';
+            self::assertNull($request->body);
+            self::assertNull($request->header('content-type'));
+            self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        }
+        self::assertSame(
+            ["POST {$base}/deactivate", "POST {$base}/reactivate", "POST {$base}/reactivate"],
+            $paths,
+        );
+        foreach (array_slice($keys, 0, 2) as $key) {
+            self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        }
+        self::assertNotSame($keys[0], $keys[1]);
+        self::assertSame('reactivar-1', $keys[2]);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     \Closure(RayaClient): mixed,
+     *     int,
+     *     string,
+     *     array<string, string|null>|null,
+     *     class-string<RayaException>,
+     * }>
+     */
+    public static function merchantErrors(): iterable
+    {
+        $create = static fn(RayaClient $client): mixed => $client->payments->merchants->create(
+            ['name' => 'Panadería Ejemplo', 'descriptor' => 'PANADERIA EJEMPLO', 'tax_id' => '1'],
+        );
+        $update = static fn(RayaClient $client): mixed => $client->payments->merchants->update(
+            Fixtures::MERCHANT_ID,
+            ['descriptor' => 'PANADERIA EJEMPLO CENTRO'],
+        );
+        // Los merchants están en piloto: tu cuenta todavía no los tiene.
+        yield 'API_NOT_ENABLED' => [
+            $create,
+            403,
+            'API_NOT_ENABLED',
+            null,
+            PermissionDeniedException::class,
+        ];
+        yield 'MERCHANT_NOT_CONFIGURED' => [
+            $create,
+            403,
+            'MERCHANT_NOT_CONFIGURED',
+            null,
+            PermissionDeniedException::class,
+        ];
+        yield 'DESCRIPTOR_REJECTED en create' => [
+            $create,
+            422,
+            'DESCRIPTOR_REJECTED',
+            ['field' => 'descriptor'],
+            UnprocessableEntityException::class,
+        ];
+        yield 'DESCRIPTOR_REJECTED en update' => [
+            $update,
+            422,
+            'DESCRIPTOR_REJECTED',
+            ['field' => 'descriptor'],
+            UnprocessableEntityException::class,
+        ];
+        // Un nombre bloqueado o uno reservado: PARAMETER_INVALID en descriptor.
+        yield 'PARAMETER_INVALID: descriptor' => [
+            $create,
+            400,
+            'PARAMETER_INVALID',
+            ['field' => 'descriptor'],
+            InvalidRequestException::class,
+        ];
+        yield 'MERCHANT_NOT_FOUND en retrieve' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->retrieve(
+                'mch_x',
+            ),
+            404,
+            'MERCHANT_NOT_FOUND',
+            null,
+            NotFoundException::class,
+        ];
+        yield 'MERCHANT_NOT_FOUND en deactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->deactivate(
+                'mch_x',
+            ),
+            404,
+            'MERCHANT_NOT_FOUND',
+            null,
+            NotFoundException::class,
+        ];
+        yield 'MERCHANT_STATUS_CONFLICT: actualizar uno inactive' => [
+            $update,
+            409,
+            'MERCHANT_STATUS_CONFLICT',
+            ['status' => 'inactive', 'deactivated_by' => 'account'],
+            ConflictException::class,
+        ];
+        yield 'MERCHANT_STATUS_CONFLICT: reactivar uno que desactivó Raya' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->reactivate(
+                Fixtures::MERCHANT_ID,
+            ),
+            409,
+            'MERCHANT_STATUS_CONFLICT',
+            ['status' => 'inactive', 'deactivated_by' => 'raya'],
+            ConflictException::class,
+        ];
+        // La misma clave con otro alta: una clave por merchant.
+        yield 'IDEMPOTENCY_KEY_REUSED' => [
+            $create,
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            null,
+            IdempotencyException::class,
+        ];
+        yield 'PARAMETER_INVALID: status de la lista' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->list(
+                ['status' => 'active'],
+            ),
+            400,
+            'PARAMETER_INVALID',
+            ['field' => 'status'],
+            InvalidRequestException::class,
+        ];
+    }
+
+    /**
+     * @param \Closure(RayaClient): mixed $call
+     * @param array<string, string|null>|null $data
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('merchantErrors')]
+    public function testMerchantErrors(
+        \Closure $call,
+        int $status,
+        string $code,
+        ?array $data,
+        string $class,
+    ): void {
+        $this->api->addError($status, $code, 'Mensaje de prueba.', $data);
+        $client = $this->api->client();
+        $error = self::assertThrows($class, static fn() => $call($client), errorCode: $code);
+        self::assertSame($class, $error::class);
+        self::assertSame($status, $error->getHttpStatus());
+        self::assertSame('Mensaje de prueba.', $error->getMessage());
+        self::assertSame($data, $error->getData());
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * payments->create con merchant: viaja último en el body (el orden de
+     * publicapi/payment_params.py), aunque llegue antes, y el pago lo trae en merchant. Sin él, o
+     * en null, el body es el de siempre.
+     */
+    public function testPaymentCreateWithAMerchant(): void
+    {
+        $payments = $this->api->client()->payments;
+        $this->api->add(201, Fixtures::PAYMENT_MERCHANT_PENDING);
+        $payment = $payments->create([
+            'merchant' => Fixtures::MERCHANT_ID,
+            'amount' => 8500,
+            'description' => 'Pedido #2077',
+            'metadata' => ['pedido' => '2077'],
+        ]);
+        self::assertSame(Payment::class, $payment::class);
+        self::assertSame(Fixtures::MERCHANT_ID, $payment->merchant);
+        self::assertSame('0000123346218970532214', $payment->bank_transfer->cvu);
+        $request = $this->api->last();
+        self::assertSame(['POST', '/v1/payments'], [$request->method, $request->path]);
+        self::assertSame(
+            '{"amount":8500,"description":"Pedido #2077","metadata":{"pedido":"2077"},'
+                . '"merchant":"mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H"}',
+            $request->body,
+        );
+        self::assertMatchesRegularExpression(
+            self::UUID_V4,
+            $request->header('idempotency-key') ?? '',
+        );
+
+        // Sin merchant (o en null), el body de siempre, y el pago lo trae en null.
+        $this->api->add(201, [...Fixtures::PAYMENT_MERCHANT_PENDING, 'merchant' => null]);
+        $payment = $payments->create(['amount' => 15000, 'merchant' => null]);
+        self::assertSame('{"amount":15000}', $this->api->last()->body);
+        self::assertNull($payment->merchant);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * merchant es el id del merchant (mch_…): un número o el Merchant entero fallan antes de
+     * mandar nada, con el mismo texto que en Node. Su formato lo valida la API.
+     */
+    public function testPaymentCreateRejectsAMerchantThatIsNotAString(): void
+    {
+        $payments = $this->api->client()->payments;
+        $merchant = Merchant::constructFrom(Fixtures::MERCHANT_ACTIVE);
+        $cases = [
+            'int' => 8812,
+            'RayaCash\Merchant' => $merchant,
+            'array' => [Fixtures::MERCHANT_ID],
+        ];
+        foreach ($cases as $type => $value) {
+            $error = self::assertThrows(
+                \TypeError::class,
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                static fn() => $payments->create(['amount' => 8500, 'merchant' => $value]),
+            );
+            self::assertSame(
+                "merchant tiene que ser un string con el id de un merchant (mch_…), no {$type}.",
+                $error->getMessage(),
+            );
+        }
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $payments->create(
+                ['amount' => 1, 'merchantId' => Fixtures::MERCHANT_ID],
+            ),
+            'payments->create no acepta "merchantId"',
+        );
+        self::assertSame([], $this->api->requests);
+
+        // Un id con otro formato llega: lo responde la API, con merchant en getParam().
+        $message = 'merchant tiene que ser el id de un merchant: mch_ seguido de 24 letras y '
+            . 'números.';
+        $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => 'merchant']);
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $payments->create(['amount' => 1, 'merchant' => 'mch_corto']),
+            $message,
+            'PARAMETER_INVALID',
+        );
+        self::assertSame('merchant', $error->getParam());
+        self::assertSame('{"amount":1,"merchant":"mch_corto"}', $this->api->last()->body);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     int,
+     *     string,
+     *     array<string, string|null>|null,
+     *     class-string<RayaException>,
+     *     string|null,
+     * }>
+     */
+    public static function paymentMerchantErrors(): iterable
+    {
+        // No existe o no es tuyo: con merchant en getParam().
+        yield 'MERCHANT_NOT_FOUND' => [
+            404,
+            'MERCHANT_NOT_FOUND',
+            ['field' => 'merchant'],
+            NotFoundException::class,
+            'merchant',
+        ];
+        yield 'MERCHANT_STATUS_CONFLICT' => [
+            409,
+            'MERCHANT_STATUS_CONFLICT',
+            ['status' => 'inactive', 'deactivated_by' => 'account'],
+            ConflictException::class,
+            null,
+        ];
+        // Mandaste merchant y tu cuenta todavía no tiene merchants (están en piloto).
+        yield 'API_NOT_ENABLED' => [
+            403,
+            'API_NOT_ENABLED',
+            null,
+            PermissionDeniedException::class,
+            null,
+        ];
+        // La API todavía no acepta merchant.
+        yield 'PARAMETER_UNKNOWN' => [
+            400,
+            'PARAMETER_UNKNOWN',
+            ['field' => 'merchant'],
+            InvalidRequestException::class,
+            'merchant',
+        ];
+    }
+
+    /**
+     * @param array<string, string|null>|null $data
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('paymentMerchantErrors')]
+    public function testPaymentCreateWithAMerchantErrors(
+        int $status,
+        string $code,
+        ?array $data,
+        string $class,
+        ?string $param,
+    ): void {
+        $this->api->addError($status, $code, 'Mensaje de prueba.', $data);
+        $payments = $this->api->client()->payments;
+        $error = self::assertThrows(
+            $class,
+            static fn() => $payments->create(['amount' => 8500, 'merchant' => 'mch_x']),
+            errorCode: $code,
+        );
+        self::assertSame($class, $error::class);
+        self::assertSame($data, $error->getData());
+        if ($error instanceof InvalidRequestException) {
+            self::assertSame($param, $error->getParam());
+        }
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Un pago con merchant puede esperar un CVU: 503 CVU_UNAVAILABLE con Retry-After: 5 se
+     * reintenta con la misma Idempotency-Key y el mismo body, también merchant.
+     */
+    public function testPaymentCreateWithAMerchantRetriesWithTheSameKey(): void
+    {
+        $this->api->addError(503, 'CVU_UNAVAILABLE', headers: ['Retry-After' => '5']);
+        $this->api->add(201, Fixtures::PAYMENT_MERCHANT_PENDING);
+        $payment = $this->api->client()->payments->create(
+            ['amount' => 8500, 'merchant' => Fixtures::MERCHANT_ID],
+            ['idempotency_key' => 'pedido-2077-pago'],
+        );
+        self::assertSame(Fixtures::MERCHANT_ID, $payment->merchant);
+        self::assertSame([5.0], $this->sleeps);
+        [$first, $second] = $this->api->requests;
+        self::assertSame('pedido-2077-pago', $first->header('idempotency-key'));
+        self::assertSame('pedido-2077-pago', $second->header('idempotency-key'));
+        self::assertSame(
+            '{"amount":8500,"merchant":"mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H"}',
+            $first->body,
+        );
+        self::assertSame($first->body, $second->body);
+    }
+
+    /**
+     * En un sandbox, con la clave secreta de prueba: el alta es al instante (sin el banco) y un
+     * pago con merchant sale con el CVU de prueba de siempre, con su id en merchant.
+     */
+    public function testMerchantsWorkInTheSandbox(): void
+    {
+        $sandbox = $this->api->client(Fixtures::SANDBOX_KEY);
+        $this->api->add(201, Fixtures::SANDBOX_MERCHANT);
+        $merchant = $sandbox->payments->merchants->create(
+            ['name' => 'Panadería Ejemplo', 'descriptor' => 'PANADERIA EJEMPLO', 'tax_id' => '1'],
+        );
+        self::assertSame(
+            [Fixtures::SANDBOX_MERCHANT_ID, Merchant::STATUS_ACTIVE],
+            [$merchant->id, $merchant->status],
+        );
+        self::assertSame(
+            'Bearer ' . Fixtures::SANDBOX_KEY,
+            $this->api->last()->header('authorization'),
+        );
+        $this->api->add(201, Fixtures::SANDBOX_PAYMENT_MERCHANT_PENDING);
+        $payment = $sandbox->payments->create(['amount' => 2500, 'merchant' => $merchant->id]);
+        self::assertSame(
+            [Fixtures::SANDBOX_ALIAS, Fixtures::SANDBOX_MERCHANT_ID],
+            [$payment->bank_transfer->alias, $payment->merchant],
+        );
+        self::assertSame(
+            ['amount' => 2500, 'merchant' => Fixtures::SANDBOX_MERCHANT_ID],
+            $this->api->lastJson(),
+        );
+        self::assertSame(
+            'Bearer ' . Fixtures::SANDBOX_KEY,
+            $this->api->last()->header('authorization'),
+        );
+        self::assertCount(2, $this->api->requests);
+    }
+
     // --- Sandbox: los test helpers, con la clave secreta de prueba ----------------------------
 
     /**
@@ -4047,7 +4983,63 @@ final class EndpointsTest extends TestCase
             'invoices->list recibe 2 argumentos (params y options), no 3: las opciones van en el '
                 . "segundo, como ['api_key' => …].",
         ];
-        // El único con tres: el id, los parámetros y las opciones.
+        $merchant = ['name' => 'Panadería Ejemplo', 'descriptor' => 'X', 'tax_id' => '1'];
+        yield 'payments->merchants->create' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->create(
+                $merchant,
+                [],
+                $options,
+            ),
+            'payments->merchants->create recibe 2 argumentos (params y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'payments->merchants->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->retrieve(
+                'mch_x',
+                [],
+                $options,
+            ),
+            'payments->merchants->retrieve recibe 2 argumentos (merchantId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'payments->merchants->list' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->list(
+                [],
+                [],
+                $options,
+            ),
+            'payments->merchants->list recibe 2 argumentos (params y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'payments->merchants->deactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->deactivate(
+                'mch_x',
+                [],
+                $options,
+            ),
+            'payments->merchants->deactivate recibe 2 argumentos (merchantId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'payments->merchants->reactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->reactivate(
+                'mch_x',
+                [],
+                $options,
+            ),
+            'payments->merchants->reactivate recibe 2 argumentos (merchantId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        // Los dos con tres: el id, los parámetros y las opciones.
+        yield 'payments->merchants->update' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->update(
+                'mch_x',
+                ['name' => 'Panadería Ejemplo'],
+                [],
+                $options,
+            ),
+            'payments->merchants->update recibe 3 argumentos (merchantId, params y options), no 4: '
+                . "las opciones van en el tercero, como ['api_key' => …].",
+        ];
         yield 'testHelpers->payments->simulateTransfer' => [
             static fn(RayaClient $client): mixed => $client->testHelpers->payments
                 ->simulateTransfer('p', [], [], $options),
@@ -4253,6 +5245,43 @@ final class EndpointsTest extends TestCase
         ];
         yield 'invoices->list' => [
             static fn(RayaClient $client): mixed => $client->invoices->list([], $options),
+        ];
+        yield 'payments->merchants->create' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->create(
+                ['name' => 'Panadería Ejemplo', 'descriptor' => 'X', 'tax_id' => '1'],
+                $options,
+            ),
+        ];
+        yield 'payments->merchants->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->retrieve(
+                'mch_x',
+                $options,
+            ),
+        ];
+        yield 'payments->merchants->list' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->list(
+                [],
+                $options,
+            ),
+        ];
+        yield 'payments->merchants->update' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->update(
+                'mch_x',
+                ['name' => 'Panadería Ejemplo'],
+                $options,
+            ),
+        ];
+        yield 'payments->merchants->deactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->deactivate(
+                'mch_x',
+                $options,
+            ),
+        ];
+        yield 'payments->merchants->reactivate' => [
+            static fn(RayaClient $client): mixed => $client->payments->merchants->reactivate(
+                'mch_x',
+                $options,
+            ),
         ];
         yield 'testHelpers->payments->simulateTransfer' => [
             static fn(RayaClient $client): mixed => $client->testHelpers->payments

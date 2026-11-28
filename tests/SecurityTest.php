@@ -26,6 +26,7 @@ use RayaCash\Internal\GlobalState;
 use RayaCash\Internal\Secret;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\OAuth;
 use RayaCash\Payment;
 use RayaCash\PspBalance;
@@ -571,6 +572,27 @@ final class SecurityTest extends TestCase
             ),
             'Invoice::retrieve' => static fn(): mixed => Invoice::retrieve('inv_x', $other),
             'Invoice::list' => static fn(): mixed => Invoice::list([], $other),
+            'Merchant::create' => static fn(): mixed => Merchant::create(
+                ['name' => 'Panadería Ejemplo', 'descriptor' => 'X', 'tax_id' => '1'],
+                $other,
+            ),
+            'Merchant::retrieve' => static fn(): mixed => Merchant::retrieve('mch_x', $other),
+            'Merchant::list' => static fn(): mixed => Merchant::list([], $other),
+            'Merchant::updateById' => static fn(): mixed
+                => Merchant::updateById('mch_x', ['name' => 'Panadería Ejemplo'], $other),
+            'Merchant::deactivateById' => static fn(): mixed
+                => Merchant::deactivateById('mch_x', $other),
+            'Merchant::reactivateById' => static fn(): mixed
+                => Merchant::reactivateById('mch_x', $other),
+            '$merchant->update' => static fn(): mixed => Merchant::constructFrom(
+                ['object' => 'merchant', 'id' => 'mch_x'],
+            )->update(['name' => 'Panadería Ejemplo'], $other),
+            '$merchant->deactivate' => static fn(): mixed => Merchant::constructFrom(
+                ['object' => 'merchant', 'id' => 'mch_x'],
+            )->deactivate($other),
+            '$merchant->reactivate' => static fn(): mixed => Merchant::constructFrom(
+                ['object' => 'merchant', 'id' => 'mch_x'],
+            )->reactivate($other),
         ];
         foreach ($global as $name => $call) {
             yield "ApiException de {$name} con una clave por llamada" => [
@@ -1283,6 +1305,32 @@ final class SecurityTest extends TestCase
             \ArgumentCountError::class,
             'Invoice::retrieve recibe 2 argumentos (invoiceId y options), no 3',
         ];
+        yield 'payments->merchants->update' => [
+            static fn(MockApi $api): mixed => $api->client()->payments->merchants->update(
+                'mch_x',
+                ['name' => 'Panadería Ejemplo'],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'payments->merchants->update recibe 3 argumentos (merchantId, params y options), no 4',
+        ];
+        yield 'Merchant::deactivateById' => [
+            static fn(MockApi $api): mixed => Merchant::deactivateById(
+                'mch_x',
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'Merchant::deactivateById recibe 2 argumentos (merchantId y options), no 3',
+        ];
+        yield '$merchant->reactivate' => [
+            static fn(MockApi $api): mixed => Merchant::constructFrom(
+                ['object' => 'merchant', 'id' => 'mch_x'],
+            )->reactivate([], ['api_key' => Fixtures::OTHER_KEY]),
+            \ArgumentCountError::class,
+            '$merchant->reactivate recibe 1 argumento (options), no 2',
+        ];
         yield 'testHelpers->payments->simulateTransfer' => [
             static fn(MockApi $api): mixed => $api->client()->testHelpers->payments
                 ->simulateTransfer('p', [], [], ['api_key' => Fixtures::OTHER_KEY]),
@@ -1411,6 +1459,40 @@ final class SecurityTest extends TestCase
             ),
             \TypeError::class,
             'invoices->list no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        yield 'apiKey entre los parámetros de Merchant::create' => [
+            static fn(MockApi $api): mixed => Merchant::create(
+                [
+                    'name' => 'Panadería Ejemplo',
+                    'descriptor' => 'X',
+                    'tax_id' => '1',
+                    'apiKey' => Fixtures::OTHER_KEY,
+                ],
+            ),
+            \TypeError::class,
+            'payments->merchants->create no acepta apiKey entre los parámetros: va en las opciones',
+        ];
+        yield 'api_key entre los parámetros de $merchant->update' => [
+            static fn(MockApi $api): mixed => Merchant::constructFrom(
+                ['object' => 'merchant', 'id' => 'mch_x'],
+            )->update(['api_key' => Fixtures::OTHER_KEY]),
+            \TypeError::class,
+            'payments->merchants->update no acepta api_key entre los parámetros: va en las '
+                . 'opciones',
+        ];
+        yield 'api_key entre los filtros de payments->merchants->list' => [
+            static fn(MockApi $api): mixed => $api->client()->payments->merchants->list(
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \TypeError::class,
+            'payments->merchants->list no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        yield 'api_key entre los parámetros de payments->create con merchant' => [
+            static fn(MockApi $api): mixed => $api->client()->payments->create(
+                ['amount' => 1, 'merchant' => 'mch_x', 'api_key' => Fixtures::OTHER_KEY],
+            ),
+            \TypeError::class,
+            'payments->create no acepta api_key entre los parámetros: va en las opciones',
         ];
         yield 'api_key entre los parámetros de oauth->token' => [
             static fn(MockApi $api): mixed => $api->client(null)->oauth->token(

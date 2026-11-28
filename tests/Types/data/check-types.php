@@ -27,6 +27,7 @@ use RayaCash\HttpClient\Request;
 use RayaCash\HttpClient\Response;
 use RayaCash\IdentityVerification;
 use RayaCash\Invoice;
+use RayaCash\Merchant;
 use RayaCash\OAuth;
 use RayaCash\Payment;
 use RayaCash\PspBalance;
@@ -488,6 +489,81 @@ function invoices(RayaClient $client, \Stringable $decimal): void
     }
 }
 
+/** Los merchants: cobrar en nombre de tus clientes, con tu clave secreta. */
+function merchants(RayaClient $client, Payment $payment): void
+{
+    assertType('RayaCash\Service\MerchantService', $client->payments->merchants);
+    $merchant = $client->payments->merchants->create(
+        ['name' => 'Panadería Ejemplo', 'descriptor' => 'PANADERIA EJEMPLO', 'tax_id' => '1'],
+        ['idempotency_key' => 'k'],
+    );
+    assertType('RayaCash\Merchant', $merchant);
+    assertType('RayaCash\RayaResponse|null', $merchant->getLastResponse());
+    assertType("'merchant'", $merchant->object);
+    assertType("'merchant'", Merchant::OBJECT_NAME);
+    assertType('string', $merchant->id);
+    assertType('string', $merchant->name);
+    assertType('string', $merchant->descriptor);
+    assertType('string', $merchant->tax_id);
+    assertType("'active'|'inactive'", $merchant->status);
+    assertType("'inactive'", Merchant::STATUS_INACTIVE);
+    assertType("'account'|'raya'|null", $merchant->deactivated_by);
+    assertType("'raya'", Merchant::DEACTIVATED_BY_RAYA);
+    assertType('string', $merchant->created_at);
+    // La clave de idempotencia es opcional, y las opciones de siempre valen.
+    assertType(
+        'RayaCash\Merchant',
+        $client->payments->merchants->create(
+            ['name' => 'x', 'descriptor' => 'X', 'tax_id' => '1'],
+            ['timeout' => 90, 'max_network_retries' => 0],
+        ),
+    );
+    assertType('RayaCash\Merchant', $client->payments->merchants->retrieve('mch_x'));
+    $page = $client->payments->merchants->list(['status' => 'active', 'limit' => 100]);
+    assertType('RayaCash\ListObject<RayaCash\Merchant>', $page);
+    assertType('list<RayaCash\Merchant>', $page->data);
+    foreach ($page->autoPagingIter() as $item) {
+        assertType('RayaCash\Merchant', $item);
+    }
+    assertType(
+        'RayaCash\ListObject<RayaCash\Merchant>',
+        $client->payments->merchants->list(['status' => null, 'cursor' => 'c']),
+    );
+    // update, con name, descriptor, los dos o ninguno; los null valen como «no lo mando».
+    assertType(
+        'RayaCash\Merchant',
+        $client->payments->merchants->update('mch_x', ['descriptor' => 'PANADERIA EJEMPLO']),
+    );
+    assertType(
+        'RayaCash\Merchant',
+        $client->payments->merchants->update(
+            'mch_x',
+            ['name' => 'Panadería Ejemplo', 'descriptor' => null],
+            ['idempotency_key' => 'k'],
+        ),
+    );
+    assertType('RayaCash\Merchant', $client->payments->merchants->update('mch_x', []));
+    assertType('RayaCash\Merchant', $client->payments->merchants->deactivate('mch_x'));
+    assertType(
+        'RayaCash\Merchant',
+        $client->payments->merchants->reactivate('mch_x', ['idempotency_key' => 'k']),
+    );
+    // Desde el merchant que ya tenés.
+    assertType('RayaCash\Merchant', $merchant->update(['name' => 'Panadería Ejemplo']));
+    assertType('RayaCash\Merchant', $merchant->deactivate());
+    assertType('RayaCash\Merchant', $merchant->reactivate(['idempotency_key' => 'k']));
+
+    // Un pago en su nombre: merchant es su id, y vuelve en el pago (o null).
+    assertType(
+        'RayaCash\Payment',
+        $client->payments->create(['amount' => 8500, 'merchant' => $merchant->id]),
+    );
+    assertType('RayaCash\Payment', $client->payments->create(['amount' => 1, 'merchant' => null]));
+    assertType('string|null', $payment->merchant);
+    // Un pago de antes de que la API lo sumara no lo trae: ??.
+    assertType('string|null', $payment->merchant ?? null);
+}
+
 /**
  * Un sandbox, con su clave secreta de prueba: el test helper devuelve un Payment o un
  * ConnectOrder (según el id), y los eventos traen livemode.
@@ -702,6 +778,24 @@ function globalStyle(): void
     );
     assertType('RayaCash\Invoice', Invoice::retrieve('id'));
     assertType('RayaCash\ListObject<RayaCash\Invoice>', Invoice::list(['status' => 'issued']));
+    // Los merchants, con la clave secreta global. Por id, las acciones son updateById(),
+    // deactivateById() y reactivateById().
+    $merchant = Merchant::create(['name' => 'Ejemplo', 'descriptor' => 'X', 'tax_id' => '1']);
+    assertType('RayaCash\Merchant', $merchant);
+    assertType('RayaCash\Merchant', Merchant::retrieve('id'));
+    assertType('RayaCash\ListObject<RayaCash\Merchant>', Merchant::list(['status' => 'inactive']));
+    assertType('RayaCash\Merchant', Merchant::updateById('id', ['descriptor' => 'X']));
+    assertType('RayaCash\Merchant', Merchant::deactivateById('id'));
+    assertType('RayaCash\Merchant', Merchant::reactivateById('id', ['idempotency_key' => 'k']));
+    assertType('RayaCash\Merchant', $merchant->deactivate());
+    assertType(
+        'RayaCash\Merchant',
+        Merchant::constructFrom(['object' => 'merchant', 'id' => 'mch_x']),
+    );
+    assertType(
+        'RayaCash\Payment',
+        Payment::create(['amount' => 8500, 'merchant' => 'mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H']),
+    );
 }
 
 /**

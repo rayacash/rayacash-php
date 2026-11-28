@@ -581,6 +581,39 @@ final class WebhooksTest extends TestCase
         );
     }
 
+    /**
+     * Los payment.* de un pago con merchant (desde la 1.5.0): el Payment trae su id en merchant.
+     * No hay eventos merchant.*. Un evento de antes (o reenviado) no trae el campo: ??.
+     */
+    public function testConstructEventWithAPaymentOfAMerchant(): void
+    {
+        $body = json_encode(Fixtures::EVENT_PAYMENT_MERCHANT_SUCCEEDED, JSON_THROW_ON_ERROR);
+        $event = Webhook::constructEvent(
+            $body,
+            WebhookSignature::generateHeader($body, self::SECRET),
+            self::SECRET,
+        );
+        self::assertSame(Event::TYPE_PAYMENT_SUCCEEDED, $event->type);
+        $payment = $event->data->object;
+        self::assertSame(Payment::class, $payment::class);
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame(
+            [Fixtures::MERCHANT_ID, Payment::STATUS_SUCCEEDED],
+            [$payment->merchant, $payment->status],
+        );
+        $types = array_keys((new \ReflectionClass(Event::class))->getConstants());
+        self::assertSame([], preg_grep('/\ATYPE_MERCHANT_/', $types));
+
+        $body = json_encode(Fixtures::EVENT_PAYMENT_SUCCEEDED, JSON_THROW_ON_ERROR);
+        $old = Webhook::constructEvent(
+            $body,
+            WebhookSignature::generateHeader($body, self::SECRET),
+            self::SECRET,
+        )->data->object;
+        self::assertInstanceOf(Payment::class, $old);
+        self::assertNull($old->merchant ?? null);
+    }
+
     public function testConstructEventTestAndUnknownTypes(): void
     {
         $event = Webhook::constructEvent(self::BODY, self::HEADER, self::SECRET);

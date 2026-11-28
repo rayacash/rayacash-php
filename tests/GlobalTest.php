@@ -16,6 +16,7 @@ use RayaCash\IdentityVerificationFiles;
 use RayaCash\Internal\Transport;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\OAuth;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
@@ -562,6 +563,161 @@ final class GlobalTest extends TestCase
             'invoices->create necesita idempotency_key',
         );
         self::assertCount(4, $api->requests);
+    }
+
+    /**
+     * Los merchants con el estilo global y la clave secreta: Merchant::create(), retrieve() y
+     * list(), y por id updateById(), deactivateById() y reactivateById() (Merchant.update(id) en
+     * Node y Merchant.modify(id) en Python: PHP no deja tener un update() estático y otro de
+     * instancia). Y un pago con merchant, con Payment::create().
+     */
+    public function testMerchantEndpointsWithTheGlobalStyle(): void
+    {
+        $api = $this->globalApi();
+        $path = '/v1/payments/merchants/' . Fixtures::MERCHANT_ID;
+        $api->add(201, Fixtures::MERCHANT_ACTIVE);
+        $merchant = Merchant::create(
+            [
+                'name' => 'Panadería Ejemplo',
+                'descriptor' => 'PANADERIA EJEMPLO',
+                'tax_id' => Fixtures::MERCHANT_TAX_ID,
+            ],
+            ['idempotency_key' => 'alta-1'],
+        );
+        self::assertSame(Merchant::class, $merchant::class);
+        self::assertSame(
+            [
+                'name' => 'Panadería Ejemplo',
+                'descriptor' => 'PANADERIA EJEMPLO',
+                'tax_id' => Fixtures::MERCHANT_TAX_ID,
+            ],
+            $api->lastJson(),
+        );
+        self::assertSame(
+            ['POST', '/v1/payments/merchants'],
+            [$api->last()->method, $api->last()->path],
+        );
+        self::assertSame('alta-1', $api->last()->header('idempotency-key'));
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+
+        $api->add(200, Fixtures::MERCHANT_ACTIVE);
+        self::assertSame('active', Merchant::retrieve(Fixtures::MERCHANT_ID)->status);
+        self::assertSame(['GET', $path], [$api->last()->method, $api->last()->path]);
+
+        $api->add(200, Fixtures::MERCHANT_LIST);
+        $page = Merchant::list(['status' => 'active', 'limit' => 2]);
+        self::assertSame(ListObject::class, $page::class);
+        self::assertSame(Merchant::class, $page->data[0]::class);
+        self::assertSame(['status' => 'active', 'limit' => '2'], $api->last()->query);
+
+        $api->add(200, Fixtures::MERCHANT_UPDATED);
+        $updated = Merchant::updateById(
+            Fixtures::MERCHANT_ID,
+            ['descriptor' => 'PANADERIA EJEMPLO CENTRO'],
+            ['idempotency_key' => 'cambio-1'],
+        );
+        self::assertSame('PANADERIA EJEMPLO CENTRO', $updated->descriptor);
+        self::assertSame(['descriptor' => 'PANADERIA EJEMPLO CENTRO'], $api->lastJson());
+        self::assertSame(
+            ['POST', $path, 'cambio-1'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+
+        $api->add(200, Fixtures::MERCHANT_INACTIVE);
+        self::assertSame('inactive', Merchant::deactivateById(Fixtures::MERCHANT_ID)->status);
+        self::assertSame($path . '/deactivate', $api->last()->path);
+        self::assertNull($api->last()->body);
+        $api->add(200, Fixtures::MERCHANT_ACTIVE);
+        self::assertSame('active', Merchant::reactivateById(Fixtures::MERCHANT_ID)->status);
+        self::assertSame($path . '/reactivate', $api->last()->path);
+        self::assertNull($api->last()->body);
+
+        $api->add(201, Fixtures::PAYMENT_MERCHANT_PENDING);
+        $payment = Payment::create(['amount' => 8500, 'merchant' => Fixtures::MERCHANT_ID]);
+        self::assertSame(Fixtures::MERCHANT_ID, $payment->merchant);
+        self::assertSame(['amount' => 8500, 'merchant' => Fixtures::MERCHANT_ID], $api->lastJson());
+
+        // Con la clave de otra cuenta, por llamada.
+        $api->add(200, Fixtures::MERCHANT_ACTIVE);
+        Merchant::retrieve(Fixtures::MERCHANT_ID, ['api_key' => Fixtures::OTHER_KEY]);
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $this->lastAuthorization());
+        self::assertCount(8, $api->requests);
+    }
+
+    /**
+     * $merchant->update(), deactivate() y reactivate() devuelven un merchant nuevo y usan el
+     * cliente del que vino (o el estilo global).
+     */
+    public function testMerchantInstanceActions(): void
+    {
+        $this->globalApi();
+        $path = '/v1/payments/merchants/' . Fixtures::MERCHANT_ID;
+        $this->api->add(200, Fixtures::MERCHANT_ACTIVE);
+        $merchant = Merchant::retrieve(Fixtures::MERCHANT_ID);
+        $this->api->add(200, Fixtures::MERCHANT_UPDATED);
+        $updated = $merchant->update(['descriptor' => 'PANADERIA EJEMPLO CENTRO']);
+        self::assertSame(
+            ['PANADERIA EJEMPLO CENTRO', 'PANADERIA EJEMPLO'],
+            [$updated->descriptor, $merchant->descriptor],
+        );
+        self::assertSame(['POST', $path], [$this->api->last()->method, $this->api->last()->path]);
+        self::assertSame(['descriptor' => 'PANADERIA EJEMPLO CENTRO'], $this->api->lastJson());
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+        $this->api->add(200, Fixtures::MERCHANT_INACTIVE);
+        $inactive = $updated->deactivate(['idempotency_key' => 'd-1']);
+        self::assertSame(['inactive', 'active'], [$inactive->status, $updated->status]);
+        self::assertSame($path . '/deactivate', $this->api->last()->path);
+        self::assertSame('d-1', $this->api->last()->header('idempotency-key'));
+        $this->api->add(200, Fixtures::MERCHANT_ACTIVE);
+        self::assertSame('active', $inactive->reactivate()->status);
+        self::assertSame($path . '/reactivate', $this->api->last()->path);
+        self::assertNull($this->api->last()->body);
+
+        // Con el cliente del que vino, no con el estilo global.
+        $otherApi = new MockApi();
+        $otherApi->add(200, Fixtures::MERCHANT_ACTIVE);
+        $fromClient = $otherApi->client(Fixtures::OTHER_KEY)->payments->merchants->retrieve(
+            Fixtures::MERCHANT_ID,
+        );
+        $otherApi->add(200, Fixtures::MERCHANT_INACTIVE);
+        $fromClient->deactivate(['idempotency_key' => 'd-2']);
+        $request = $otherApi->last();
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $request->header('authorization'));
+        self::assertSame('d-2', $request->header('idempotency-key'));
+        self::assertSame($path . '/deactivate', $request->path);
+        self::assertCount(4, $this->api->requests);
+
+        // Por id, con el estilo global, es deactivateById(): deactivate() es del que ya tenés.
+        $error = self::assertThrows(
+            \Error::class,
+            // @phpstan-ignore method.staticCall, argument.type (como Merchant.deactivate(id))
+            static fn() => Merchant::deactivate(Fixtures::MERCHANT_ID),
+            'cannot be called statically',
+        );
+        self::assertSame(\Error::class, $error::class);
+        $actions = [
+            'actualizar' => static fn(Merchant $merchant): mixed => $merchant->update(
+                ['name' => 'Panadería Ejemplo'],
+            ),
+            'desactivar' => static fn(Merchant $merchant): mixed => $merchant->deactivate(),
+            'reactivar' => static fn(Merchant $merchant): mixed => $merchant->reactivate(),
+        ];
+        $withoutId = [
+            [],
+            ['object' => 'merchant', 'id' => ''],
+            ['object' => 'merchant', 'id' => null],
+            ['object' => 'merchant', 'id' => 8812],
+        ];
+        foreach ($actions as $what => $action) {
+            foreach ($withoutId as $values) {
+                self::assertThrows(
+                    \ValueError::class,
+                    static fn() => $action(Merchant::constructFrom($values)),
+                    "Este Merchant no tiene id: no se puede {$what}.",
+                );
+            }
+        }
+        self::assertCount(4, $this->api->requests);
     }
 
     public function testInstanceRefund(): void
@@ -1223,6 +1379,52 @@ final class GlobalTest extends TestCase
             static fn(): mixed => Invoice::list([], [], $options),
             'Invoice::list recibe 2 argumentos (params y options), no 3: las opciones van en el '
                 . "segundo, como ['api_key' => …].",
+        ];
+        yield 'Merchant::create' => [
+            static fn(): mixed => Merchant::create(
+                ['name' => 'Panadería Ejemplo', 'descriptor' => 'X', 'tax_id' => '1'],
+                [],
+                $options,
+            ),
+            'Merchant::create recibe 2 argumentos (params y options), no 3: las opciones van en el '
+                . "segundo, como ['api_key' => …].",
+        ];
+        yield 'Merchant::retrieve' => [
+            static fn(): mixed => Merchant::retrieve('mch_x', [], $options),
+            'Merchant::retrieve recibe 2 argumentos (merchantId y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
+        ];
+        yield 'Merchant::list' => [
+            static fn(): mixed => Merchant::list([], [], $options),
+            'Merchant::list recibe 2 argumentos (params y options), no 3: las opciones van en el '
+                . "segundo, como ['api_key' => …].",
+        ];
+        yield 'Merchant::updateById' => [
+            static fn(): mixed => Merchant::updateById('mch_x', ['name' => 'x'], [], $options),
+            'Merchant::updateById recibe 3 argumentos (merchantId, params y options), no 4: las '
+                . "opciones van en el tercero, como ['api_key' => …].",
+        ];
+        yield 'Merchant::deactivateById' => [
+            static fn(): mixed => Merchant::deactivateById('mch_x', [], $options),
+            'Merchant::deactivateById recibe 2 argumentos (merchantId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'Merchant::reactivateById' => [
+            static fn(): mixed => Merchant::reactivateById('mch_x', [], $options),
+            'Merchant::reactivateById recibe 2 argumentos (merchantId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield '$merchant->update' => [
+            static fn(): mixed => Merchant::constructFrom(['object' => 'merchant', 'id' => 'mch_x'])
+                ->update(['name' => 'x'], [], $options),
+            '$merchant->update recibe 2 argumentos (params y options), no 3: las opciones van en '
+                . "el segundo, como ['api_key' => …].",
+        ];
+        yield '$merchant->deactivate' => [
+            static fn(): mixed => Merchant::constructFrom(['object' => 'merchant', 'id' => 'mch_x'])
+                ->deactivate([], $options),
+            '$merchant->deactivate recibe 1 argumento (options), no 2: las opciones van en el '
+                . "primero, como ['api_key' => …].",
         ];
     }
 

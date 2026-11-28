@@ -575,7 +575,8 @@ final class EncodingTest extends TestCase
                 ['amount' => 1, 'externalReference' => 'pedido-1042'],
             ),
             'payments->create no acepta "externalReference" (¿quisiste decir external_reference?): '
-            . 'los parámetros son amount, description, external_reference, return_url y metadata.',
+            . 'los parámetros son amount, description, external_reference, return_url, metadata y '
+            . 'merchant.',
         ];
         yield 'filtro en camelCase' => [
             static fn(RayaClient $client): mixed => $client->transfers->list(

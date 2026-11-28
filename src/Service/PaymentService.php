@@ -17,16 +17,28 @@ use RayaCash\Payment;
  */
 class PaymentService
 {
+    // El espejo de la API (publicapi/payment_params.py): en este orden viaja el body.
     private const CREATE_PARAMS = [
         'amount',
         'description',
         'external_reference',
         'return_url',
         'metadata',
+        'merchant',
     ];
 
+    /**
+     * `$client->payments->merchants->create/retrieve/list/update/deactivate/reactivate()`: las
+     * empresas (o personas) en cuyo nombre cobrás (el CVU de cada pago sale a nombre de su
+     * descriptor).
+     */
+    public readonly MerchantService $merchants;
+
     /** @internal Lo arma RayaClient (o el estilo global). */
-    public function __construct(private readonly Requestor $requestor) {}
+    public function __construct(private readonly Requestor $requestor)
+    {
+        $this->merchants = new MerchantService($requestor);
+    }
 
     /**
      * Crea un pago pending con un CVU y un alias exclusivos (POST /v1/payments).
@@ -34,6 +46,13 @@ class PaymentService
      * Mostrale a quien paga bank_transfer->cvu y bank_transfer->alias, o mandalo a checkout_url.
      * Te avisamos con payment.succeeded cuando llega la transferencia. Puede tardar hasta 40 s si
      * damos de alta un CVU nuevo (el timeout por defecto es de 65 s).
+     *
+     * Con merchant (el id de uno de tus merchants), el CVU sale a nombre de su descriptor (si en
+     * ese momento no hay uno, a nombre de tu negocio o de Raya Cash) y el pago lo trae en
+     * `$payment->merchant`. Uno que no existe o no es tuyo da NotFoundException con
+     * getErrorCode() === 'MERCHANT_NOT_FOUND' (y merchant en getParam()); uno inactive,
+     * ConflictException con getErrorCode() === 'MERCHANT_STATUS_CONFLICT'. Antes de mandar nada
+     * falla un merchant que no es un string (por ejemplo, el Merchant entero en vez de su id).
      *
      * La idempotency_key es opcional pero recomendada: guardala con el pedido y reusala si
      * reintentás. Si no la pasás, generamos una que protege los reintentos de esta llamada.
@@ -44,9 +63,11 @@ class PaymentService
      *     external_reference?: string|null,
      *     return_url?: string|null,
      *     metadata?: array<string, string>|\stdClass|null,
+     *     merchant?: string|null,
      * } $params amount en pesos, hasta 2 decimales, entre 0.01 y 99999999.99; description, hasta
      *     255 caracteres; external_reference, tu identificador (el número de pedido); return_url,
-     *     a dónde vuelve quien paga desde checkout_url; metadata, hasta 20 pares de texto.
+     *     a dónde vuelve quien paga desde checkout_url; metadata, hasta 20 pares de texto;
+     *     merchant, el id del merchant en cuyo nombre cobrás (mch_…), active.
      * @param array{
      *     idempotency_key?: string|null,
      *     api_key?: string|null,
@@ -64,6 +85,14 @@ class PaymentService
             self::CREATE_PARAMS,
             "['amount' => 15000]",
         );
+        // El id, no el Merchant entero. Su formato (mch_ y 24 letras y números) lo valida la API.
+        $merchant = $values['merchant'] ?? null;
+        if ($merchant !== null && !is_string($merchant)) {
+            throw new \TypeError(
+                'merchant tiene que ser un string con el id de un merchant (mch_…), no '
+                . get_debug_type($merchant) . '.',
+            );
+        }
         $body = [
             'amount' => Encoding::canonicalAmount($values['amount'] ?? null),
             'description' => $values['description'] ?? null,
@@ -71,6 +100,7 @@ class PaymentService
             'return_url' => $values['return_url'] ?? null,
             // Siempre como objeto JSON: [] vacío sería una lista, y la API la rechaza.
             'metadata' => Params::metadata($values['metadata'] ?? null),
+            'merchant' => $merchant,
         ];
         return $this->requestor->requestAs(
             Payment::class,

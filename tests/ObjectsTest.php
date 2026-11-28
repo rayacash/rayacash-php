@@ -15,6 +15,7 @@ use RayaCash\Internal\Hydrator;
 use RayaCash\Internal\ObjectToken;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
 use RayaCash\PspBalance;
@@ -746,6 +747,151 @@ final class ObjectsTest extends TestCase
             [Invoice::class, RayaObject::class],
             [get_debug_type($nested['invoice']), get_debug_type($nested['other'])],
         );
+    }
+
+    /**
+     * Un merchant: sus 8 campos en el orden de la API (id, object, name, descriptor, tax_id,
+     * status, deactivated_by y created_at), sin sub-objetos, y el JSON exacto ida y vuelta.
+     */
+    public function testMerchantFieldsInTheOrderOfTheApi(): void
+    {
+        $merchant = self::convertAs(Merchant::class, Fixtures::MERCHANT_ACTIVE);
+        self::assertSame(
+            [
+                'id',
+                'object',
+                'name',
+                'descriptor',
+                'tax_id',
+                'status',
+                'deactivated_by',
+                'created_at',
+            ],
+            array_keys($merchant->toArray()),
+        );
+        self::assertSame(
+            [Fixtures::MERCHANT_ID, 'merchant', 'Panadería Ejemplo', 'PANADERIA EJEMPLO'],
+            [$merchant->id, $merchant->object, $merchant->name, $merchant->descriptor],
+        );
+        self::assertSame(
+            [Fixtures::MERCHANT_TAX_ID, Merchant::STATUS_ACTIVE, null, '2026-11-27T14:00:00Z'],
+            [
+                $merchant->tax_id,
+                $merchant->status,
+                $merchant->deactivated_by,
+                $merchant->created_at,
+            ],
+        );
+        // deactivated_by en null también es un campo: está (isset no, porque es null).
+        self::assertArrayHasKey('deactivated_by', $merchant->toArray());
+        self::assertSame(Fixtures::MERCHANT_ACTIVE, $merchant->toArray());
+        self::assertSame(Fixtures::MERCHANT_ACTIVE, self::jsonRoundTrip($merchant));
+        self::assertSame(
+            json_encode(Fixtures::MERCHANT_ACTIVE, JSON_THROW_ON_ERROR),
+            json_encode($merchant, JSON_THROW_ON_ERROR),
+        );
+
+        $byRaya = self::convertAs(Merchant::class, Fixtures::MERCHANT_DEACTIVATED_BY_RAYA);
+        self::assertSame(
+            [Merchant::STATUS_INACTIVE, Merchant::DEACTIVATED_BY_RAYA],
+            [$byRaya->status, $byRaya->deactivated_by],
+        );
+        $person = self::convertAs(Merchant::class, Fixtures::MERCHANT_PERSON);
+        self::assertSame(['27123456781', 'MARIA EJEMPLO'], [$person->tax_id, $person->descriptor]);
+        // Los ids de los ejemplos son mch_ y 24 letras o números, como los de la API.
+        foreach ([Fixtures::MERCHANT_ID, Fixtures::MERCHANT_PERSON_ID] as $id) {
+            self::assertMatchesRegularExpression('/\Amch_[0-9A-Za-z]{24}\z/', $id);
+        }
+        self::assertMatchesRegularExpression(
+            '/\Amch_[0-9A-Za-z]{24}\z/',
+            Fixtures::SANDBOX_MERCHANT_ID,
+        );
+    }
+
+    /**
+     * Las constantes del merchant, y "merchant" registrado: también anidado en un objeto sin
+     * clase propia. El merchant de una cuenta conectada (User->merchant) no trae object: sigue
+     * siendo un User\Merchant.
+     */
+    public function testMerchantConstantsAndObjectName(): void
+    {
+        self::assertSame('merchant', Merchant::OBJECT_NAME);
+        self::assertSame(
+            ['active', 'inactive'],
+            [Merchant::STATUS_ACTIVE, Merchant::STATUS_INACTIVE],
+        );
+        self::assertSame(
+            ['account', 'raya'],
+            [Merchant::DEACTIVATED_BY_ACCOUNT, Merchant::DEACTIVATED_BY_RAYA],
+        );
+        // Ni uno más: los dos estados visibles y los dos que pueden desactivarlo.
+        $names = array_keys((new \ReflectionClass(Merchant::class))->getConstants());
+        self::assertCount(2, preg_grep('/\ASTATUS_/', $names) ?: []);
+        self::assertCount(2, preg_grep('/\ADEACTIVATED_BY_/', $names) ?: []);
+        $nested = RayaObject::constructFrom([
+            'merchant' => Fixtures::MERCHANT_ACTIVE,
+            'other' => [...Fixtures::MERCHANT_ACTIVE, 'object' => 'merchant.v2'],
+        ]);
+        self::assertSame(
+            [Merchant::class, RayaObject::class],
+            [get_debug_type($nested['merchant']), get_debug_type($nested['other'])],
+        );
+        $user = self::convertAs(User::class, Fixtures::USER);
+        self::assertSame(User\Merchant::class, get_debug_type($user->merchant));
+    }
+
+    /**
+     * Payment->merchant (desde la 1.5.0): el id del merchant, justo después de payer, o null en
+     * un pago sin merchant. Un pago de antes de que la API lo sumara no lo trae (el replay de una
+     * Idempotency-Key o un webhook reenviado): se arma igual y se lee con ??.
+     */
+    public function testPaymentMerchantIsOptional(): void
+    {
+        $payment = self::convertAs(Payment::class, Fixtures::PAYMENT_MERCHANT_PENDING);
+        $keys = array_keys($payment->toArray());
+        self::assertSame('merchant', $keys[(int) array_search('payer', $keys, true) + 1]);
+        self::assertSame(
+            ['payer', 'merchant', 'failure_code'],
+            array_slice($keys, (int) array_search('payer', $keys, true), 3),
+        );
+        self::assertSame(Fixtures::MERCHANT_ID, $payment->merchant);
+        self::assertSame(Fixtures::MERCHANT_ID, $payment['merchant']);
+        self::assertSame(Fixtures::PAYMENT_MERCHANT_PENDING, self::jsonRoundTrip($payment));
+
+        $withoutMerchant = self::convertAs(
+            Payment::class,
+            [...Fixtures::PAYMENT_MERCHANT_PENDING, 'merchant' => null],
+        );
+        self::assertNull($withoutMerchant->merchant);
+        self::assertArrayHasKey('merchant', $withoutMerchant->toArray());
+
+        // Uno de antes: sin el campo.
+        self::assertArrayNotHasKey('merchant', Fixtures::PAYMENT_PENDING);
+        $old = self::convertAs(Payment::class, Fixtures::PAYMENT_PENDING);
+        self::assertFalse(isset($old->merchant));
+        self::assertNull($old->merchant ?? null);
+        self::assertNull($old['merchant'] ?? null);
+        self::assertArrayNotHasKey('merchant', $old->toArray());
+        self::assertSame(Fixtures::PAYMENT_PENDING, $old->toArray());
+        self::assertThrows(
+            \OutOfBoundsException::class,
+            static fn() => $old->merchant,
+            "Payment no tiene el campo 'merchant'.",
+        );
+    }
+
+    /** Los payment.* de un pago con merchant traen su id en el Payment del evento. */
+    public function testEventHydratesAPaymentWithAMerchant(): void
+    {
+        $event = Event::constructFrom(Fixtures::EVENT_PAYMENT_MERCHANT_SUCCEEDED);
+        self::assertSame(Event::TYPE_PAYMENT_SUCCEEDED, $event->type);
+        $payment = $event->data->object;
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame(
+            [Fixtures::MERCHANT_ID, 'succeeded', 'María Ejemplo'],
+            [$payment->merchant, $payment->status, $payment->payer?->name],
+        );
+        self::assertSame(Fixtures::PAYMENT_MERCHANT_SUCCEEDED, $payment->toArray());
     }
 
     public function testUserNestedObjects(): void

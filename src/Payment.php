@@ -28,6 +28,9 @@ use RayaCash\Service\SandboxPaymentHelpersService;
  * @property-read string $checkout_url Nuestra página de pago, que se actualiza sola.
  * @property-read string|null $return_url
  * @property-read Payment\Payer|null $payer
+ * @property-read string|null $merchant El id del merchant en cuyo nombre cobraste (mch_…), o null.
+ *     Un pago de antes de que la API sumara el campo no lo trae (el replay de una
+ *     Idempotency-Key o un webhook reenviado): leelo con `$payment->merchant ?? null`.
  * @property-read 'amount_mismatch'|null $failure_code amount_mismatch si transfirieron de menos.
  * @property-read array<array-key, string> $metadata Tus pares clave-valor ([] si no mandaste).
  *     PHP convierte las claves que parecen enteros ('8812') en int, y "0", "1"… en una lista:
@@ -80,7 +83,8 @@ final class Payment extends RayaObject
     // y SandboxPaymentHelpersService. ---
 
     /**
-     * Crea un pago con un CVU exclusivo. Usá un timeout de al menos 60 s (es el default).
+     * Crea un pago con un CVU exclusivo (con merchant, a nombre de su descriptor). Usá un timeout
+     * de al menos 60 s (es el default).
      *
      * @param array{
      *     amount: int|float|string|\Stringable,
@@ -88,6 +92,7 @@ final class Payment extends RayaObject
      *     external_reference?: string|null,
      *     return_url?: string|null,
      *     metadata?: array<string, string>|\stdClass|null,
+     *     merchant?: string|null,
      * } $params
      * @param array{
      *     idempotency_key?: string|null,

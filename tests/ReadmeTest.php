@@ -18,6 +18,7 @@ use RayaCash\IdentityVerification;
 use RayaCash\IdentityVerificationFiles;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
 use RayaCash\PspBalance;
@@ -69,6 +70,7 @@ final class ReadmeTest extends TestCase
         'pspBalance' => [PspBalance::class],
         'invoice' => [Invoice::class],
         'message' => [Invoice\ArcaMessage::class],
+        'merchant' => [Merchant::class],
         'object' => [
             Payment::class,
             Transfer::class,
@@ -136,6 +138,19 @@ final class ReadmeTest extends TestCase
 
     /** Los 2 códigos de error del Facturador: van en la tabla de «Errores». */
     private const FACTURADOR_CODES = ['FACTURADOR_NOT_READY', 'INVOICE_NOT_FOUND'];
+
+    /** Los 2 códigos de las claves restringidas: van en «Errores» y en «Seguridad». */
+    private const RESTRICTED_KEY_CODES = [
+        'API_KEY_IP_NOT_ALLOWED',
+        'API_KEY_DESTINATION_NOT_ALLOWED',
+    ];
+
+    /** Los 3 códigos de error de los merchants: van en «Errores» y en «Merchants». */
+    private const MERCHANT_CODES = [
+        'MERCHANT_NOT_FOUND',
+        'MERCHANT_STATUS_CONFLICT',
+        'DESCRIPTOR_REJECTED',
+    ];
 
     /** Los 3 eventos del Facturador: van en «Webhooks». */
     private const INVOICE_EVENTS = ['invoice.issued', 'invoice.rejected', 'invoice.failed'];
@@ -426,6 +441,129 @@ final class ReadmeTest extends TestCase
         self::assertStringContainsString(
             '`psp->transfers->create` e `invoices->create` exigen la `idempotency_key`',
             self::section($readme, 'Idempotencia'),
+        );
+    }
+
+    /**
+     * «Merchants», entre «Webhooks» y «Raya Connect»: el índice, el link a la referencia, desde qué
+     * versión existe, el flujo en orden (crear, cobrar en su nombre, actualizar, desactivar,
+     * reactivar y listar), lo que tarda el banco y lo que no se reintenta, merchant en el pago
+     * (que puede faltar), el piloto, los datos personales y ningún precio; los 3 códigos en
+     * «Errores», las escrituras en «Idempotencia» y lo que cambia en el sandbox y al salir de él.
+     * Nunca nombra cómo se emiten los CVUs por dentro.
+     */
+    public function testTheMerchantsSectionTellsTheFlowTheErrorsAndTheSandbox(): void
+    {
+        $readme = self::readme();
+        self::assertStringContainsString(
+            "- [Webhooks](#webhooks)\n- [Merchants](#merchants)\n- [Raya Connect](#raya-connect)\n",
+            $readme,
+        );
+        self::assertGreaterThan(
+            strpos($readme, "\n## Webhooks\n"),
+            strpos($readme, "\n## Merchants\n"),
+        );
+        self::assertLessThan(
+            strpos($readme, "\n## Raya Connect\n"),
+            strpos($readme, "\n## Merchants\n"),
+        );
+        $merchants = self::section($readme, 'Merchants');
+        self::assertStringContainsString('https://raya.cash/api/payments/merchants', $merchants);
+        self::assertStringContainsString(
+            '`$client->payments->merchants` existe desde la 1.5.0.',
+            $merchants,
+        );
+        $position = 0;
+        foreach (
+            [
+                'payments->merchants->create(',
+                "'merchant' => \$merchant->id",
+                'payments->merchants->update(',
+                'payments->merchants->deactivate(',
+                'payments->merchants->reactivate(',
+                'payments->merchants->list(',
+            ] as $step
+        ) {
+            $found = strpos($merchants, $step, $position);
+            self::assertNotFalse($found, $step);
+            $position = $found;
+        }
+        foreach (
+            [
+                'El CUIT de ese CVU no es el del merchant ni el tuyo.',
+                'puede tardar hasta 45 s',
+                '`$e->getRetryAfter()` en 120: el SDK no lo reintenta solo y no se creó nada',
+                'es un intento nuevo con el banco',
+                "`\$e->getData()['limit'] === 'daily'`",
+                'a nombre de tu negocio o de Raya Cash',
+                'leelo con `$payment->merchant ?? null`',
+                "`getErrorCode() === 'API_NOT_ENABLED'`",
+                'queda 30 días en [Developers › Logs]',
+                'No se filtra por CUIT o CUIL',
+                '`Merchant::create([…])`, `retrieve($id)`, `list([…])`, `updateById($id, […])`, '
+                    . '`deactivateById($id)` y `reactivateById($id)`',
+                '[`examples/cobrar-a-nombre-de-un-merchant.php`]',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $merchants, $text);
+        }
+        // Sin precios, y nada de cómo se emiten los CVUs por dentro.
+        self::assertDoesNotMatchRegularExpression('/\$\s?\d/', $merchants);
+        foreach (['philidor', 'coinag', 'pool'] as $word) {
+            self::assertStringNotContainsStringIgnoringCase($word, $readme, $word);
+        }
+        $errors = self::section($readme, 'Errores');
+        foreach (self::MERCHANT_CODES as $code) {
+            self::assertStringContainsString("`{$code}`", $errors, $code);
+            self::assertStringContainsString("`{$code}`", $merchants, $code);
+        }
+        self::assertStringContainsString(
+            'en las escrituras de los merchants (`payments->merchants->create`, `update`, '
+                . '`deactivate` y `reactivate`)',
+            self::section($readme, 'Idempotencia'),
+        );
+        $sandbox = self::section($readme, 'Sandbox');
+        self::assertStringContainsString('- **Los merchants:** `payments->merchants`', $sandbox);
+        self::assertStringContainsString(
+            'tus merchants (los `mch_…` del sandbox no existen en tu cuenta real: darían '
+                . '`MERCHANT_NOT_FOUND`)',
+            $sandbox,
+        );
+        // Funcionan en el sandbox: no van en lo que todavía no está.
+        $notYet = '/^- \*\*Lo que todavía no está disponible en el sandbox:\*\*.*$/mu';
+        preg_match($notYet, $sandbox, $line);
+        self::assertStringNotContainsString('merchant', $line[0] ?? 'merchant');
+        self::assertMatchesRegularExpression(
+            '/^10\. \*\*Para cobrar en nombre de las empresas que son tus clientes:\*\*.*'
+                . '\[Merchants\]\(#merchants\)\.$/mu',
+            $readme,
+        );
+    }
+
+    /**
+     * Las claves restringidas: sus 2 códigos en «Errores» y en «Seguridad», con la IP que vio la
+     * API en getData()['ip']; las claves de prueba nunca son restringidas.
+     */
+    public function testTheRestrictedKeyCodesAreInErrorsAndSecurity(): void
+    {
+        $readme = self::readme();
+        $errors = self::section($readme, 'Errores');
+        $security = self::section($readme, 'Seguridad');
+        foreach (self::RESTRICTED_KEY_CODES as $code) {
+            self::assertStringContainsString("`{$code}`", $errors, $code);
+            self::assertStringContainsString($code, $security, $code);
+        }
+        self::assertStringContainsString("`\$e->getData()['ip']`", $errors);
+        self::assertStringContainsString("`\$e->getData()['ip']`", $security);
+        // Sin una IP confiable, getData() es null: el README lo dice en los dos lugares.
+        $nullData = '`$e->getData()` es `null` si no pudimos determinarla';
+        self::assertStringContainsString($nullData, $errors);
+        self::assertStringContainsString($nullData, $security);
+        self::assertStringContainsString('Las claves de prueba nunca son restringidas.', $security);
+        // Una IP compartida (VPN, WARP sin IP dedicada) no protege: cualquiera sale por ella.
+        self::assertStringContainsString(
+            'No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios',
+            $security,
         );
     }
 

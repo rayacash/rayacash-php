@@ -12,6 +12,7 @@ use RayaCash\IdentityVerification;
 use RayaCash\IdentityVerificationFiles;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
+use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
 use RayaCash\PspBalance;
@@ -42,6 +43,7 @@ final class ObjectTypes
         'identity.verification_files' => IdentityVerificationFiles::class,
         'invoice' => Invoice::class,
         'list' => ListObject::class,
+        'merchant' => Merchant::class,
         'oauth_token' => OAuthToken::class,
         'payment' => Payment::class,
         'psp.balance' => PspBalance::class,
@@ -62,6 +64,7 @@ final class ObjectTypes
         IdentityVerificationFiles::class => 'el objeto de las imágenes de una verificación',
         Invoice::class => 'una factura',
         ListObject::class => 'una lista',
+        Merchant::class => 'un merchant',
         OAuthToken::class => 'un access_token',
         Payment::class => 'un pago',
         PspBalance::class => 'el saldo de Raya PSP',
