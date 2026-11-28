@@ -17,9 +17,10 @@ use RayaCash\Merchant;
  * de su descriptor, y la plata se acredita en tu cuenta, como en cualquier pago.
  *
  * Con tu clave secreta (raya_sk_live_…), desde tu servidor; también con la de prueba de un sandbox
- * (raya_sk_test_…), donde se crean al instante, sin pasar por el banco. Si tu cuenta todavía no
- * tiene los merchants habilitados, cada llamada da PermissionDeniedException con
- * getErrorCode() === 'API_NOT_ENABLED' (escribinos a soporte@raya.cash).
+ * (raya_sk_test_…), donde se crean al instante, sin verificar el descriptor: ahí create y update
+ * nunca dan DESCRIPTOR_REJECTED ni BANK_UNAVAILABLE. Si tu cuenta todavía no tiene los merchants
+ * habilitados, cada llamada da PermissionDeniedException con getErrorCode() === 'API_NOT_ENABLED'
+ * (escribinos a soporte@raya.cash).
  *
  * Un merchant que no existe o no es tuyo (también un id que no es mch_…) da NotFoundException con
  * getErrorCode() === 'MERCHANT_NOT_FOUND'. Una operación que su estado no permite da
@@ -51,16 +52,16 @@ class MerchantService
 
     /**
      * Crea un merchant con su nombre, su descriptor y su CUIT o CUIL (POST
-     * /v1/payments/merchants). Antes verificamos el descriptor con el banco, así que puede tardar
-     * hasta 45 s (el timeout por defecto, 65 s, alcanza). Vuelve active (HTTP 201), con el
-     * descriptor como lo registró el banco: en mayúsculas y sin tildes.
+     * /v1/payments/merchants). Antes verificamos el descriptor, así que puede tardar hasta 45 s
+     * (el timeout por defecto, 65 s, alcanza). Vuelve active (HTTP 201), con el descriptor como lo
+     * guardamos: en mayúsculas y sin tildes.
      *
-     * Si el banco no acepta el descriptor, no se crea nada y da UnprocessableEntityException con
-     * getErrorCode() === 'DESCRIPTOR_REJECTED': probá con otro. Si el banco no responde,
-     * ApiException con getErrorCode() === 'BANK_UNAVAILABLE' y getRetryAfter() en 120: el SDK no
-     * reintenta solo y no se creó nada (reintentar más tarde, también con la misma
-     * idempotency_key, es un intento nuevo con el banco). Cada alta cuenta para un tope diario:
-     * al llegar, RateLimitException con getData()['limit'] === 'daily' y getRetryAfter().
+     * Si no aceptamos el descriptor, no se crea nada y da UnprocessableEntityException con
+     * getErrorCode() === 'DESCRIPTOR_REJECTED': probá con otro. Si no pudimos verificar el
+     * descriptor, ApiException con getErrorCode() === 'BANK_UNAVAILABLE' y getRetryAfter() en 120:
+     * el SDK no reintenta solo y no se creó nada (reintentar más tarde, también con la misma
+     * idempotency_key, es un intento nuevo). Cada alta cuenta para un tope diario: al llegar,
+     * RateLimitException con getData()['limit'] === 'daily' y getRetryAfter().
      *
      * Antes de mandar nada fallan un parámetro que no es de la API y un name, un descriptor o un
      * tax_id que no son strings (también si faltan). Los largos, los caracteres del descriptor,
@@ -182,11 +183,10 @@ class MerchantService
 
     /**
      * Cambia el nombre o el descriptor de un merchant (POST /v1/payments/merchants/:id). Un
-     * descriptor nuevo lo verificamos con el banco, como al crear (hasta 45 s, y si da
-     * DESCRIPTOR_REJECTED o BANK_UNAVAILABLE no cambia nada, tampoco name): los pagos nuevos salen
-     * con él y los que ya creaste conservan su CVU. Sin cambios ([] o los mismos valores), lo
-     * devuelve igual. Uno inactive da ConflictException con getErrorCode() ===
-     * 'MERCHANT_STATUS_CONFLICT'.
+     * descriptor nuevo lo verificamos, como al crear (hasta 45 s, y si da DESCRIPTOR_REJECTED o
+     * BANK_UNAVAILABLE no cambia nada, tampoco name): los pagos nuevos salen con él y los que ya
+     * creaste conservan su CVU. Sin cambios ([] o los mismos valores), lo devuelve igual. Uno
+     * inactive da ConflictException con getErrorCode() === 'MERCHANT_STATUS_CONFLICT'.
      *
      * Antes de mandar nada fallan un parámetro que no es de la API (también tax_id, que no
      * cambia) y un name o un descriptor que no son strings; un null es como no mandarlo. La

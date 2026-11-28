@@ -447,10 +447,11 @@ final class ReadmeTest extends TestCase
     /**
      * «Merchants», entre «Webhooks» y «Raya Connect»: el índice, el link a la referencia, desde qué
      * versión existe, el flujo en orden (crear, cobrar en su nombre, actualizar, desactivar,
-     * reactivar y listar), lo que tarda el banco y lo que no se reintenta, merchant en el pago
-     * (que puede faltar), el piloto, los datos personales y ningún precio; los 3 códigos en
-     * «Errores», las escrituras en «Idempotencia» y lo que cambia en el sandbox y al salir de él.
-     * Nunca nombra cómo se emiten los CVUs por dentro.
+     * reactivar y listar), lo que tarda la verificación del descriptor y lo que no se reintenta,
+     * merchant en el pago (que puede faltar), el piloto, los datos personales y ningún precio; los
+     * 3 códigos en «Errores», las escrituras en «Idempotencia» y lo que cambia en el sandbox y al
+     * salir de él. Nunca nombra cómo se emiten los CVUs por dentro, y el descriptor lo verificamos
+     * nosotros (sin nombrar al banco).
      */
     public function testTheMerchantsSectionTellsTheFlowTheErrorsAndTheSandbox(): void
     {
@@ -493,7 +494,8 @@ final class ReadmeTest extends TestCase
                 'El CUIT de ese CVU no es el del merchant ni el tuyo.',
                 'puede tardar hasta 45 s',
                 '`$e->getRetryAfter()` en 120: el SDK no lo reintenta solo y no se creó nada',
-                'es un intento nuevo con el banco',
+                'también con la misma `idempotency_key`, es un intento nuevo.',
+                'echo "No aceptamos ese descriptor. Probá con otro.\n";',
                 "`\$e->getData()['limit'] === 'daily'`",
                 'a nombre de tu negocio o de Raya Cash',
                 'leelo con `$payment->merchant ?? null`',
@@ -533,6 +535,22 @@ final class ReadmeTest extends TestCase
         $notYet = '/^- \*\*Lo que todavía no está disponible en el sandbox:\*\*.*$/mu';
         preg_match($notYet, $sandbox, $line);
         self::assertStringNotContainsString('merchant', $line[0] ?? 'merchant');
+        // El descriptor lo verificamos nosotros: «Merchants» y su línea del sandbox no nombran al
+        // banco (sí dónde ve quien paga el descriptor, en su banco o billetera, y que el nombre de
+        // un banco está reservado), y «Errores» dice que no lo aceptamos.
+        preg_match('/^- \*\*Los merchants:\*\*.*$/mu', $sandbox, $sandboxLine);
+        foreach ([$merchants, $sandboxLine[0] ?? ''] as $text) {
+            $text = str_replace(['su banco o billetera', 'como el de un banco'], '', $text);
+            self::assertStringNotContainsStringIgnoringCase('banco', $text);
+        }
+        self::assertStringContainsString(
+            'nunca da `DESCRIPTOR_REJECTED` ni `BANK_UNAVAILABLE`',
+            $sandboxLine[0] ?? '',
+        );
+        self::assertStringContainsString(
+            '`DESCRIPTOR_REJECTED`: no aceptamos el descriptor de un [merchant](#merchants)',
+            $errors,
+        );
         self::assertMatchesRegularExpression(
             '/^10\. \*\*Para cobrar en nombre de las empresas que son tus clientes:\*\*.*'
                 . '\[Merchants\]\(#merchants\)\.$/mu',

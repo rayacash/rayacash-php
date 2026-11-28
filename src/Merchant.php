@@ -14,7 +14,7 @@ use RayaCash\Service\MerchantService;
  * descriptor: es lo que ve quien paga en su banco o billetera y en la página de pago. La plata se
  * acredita en tu cuenta, como en cualquier pago.
  *
- * Lo creás desde tu servidor, con tu clave secreta: antes verificamos el descriptor con el banco.
+ * Lo creás desde tu servidor, con tu clave secreta: antes verificamos el descriptor.
  * status y deactivated_by pueden sumar valores: tu código tiene que ignorarlos.
  *
  * @property-read string $id mch_ y 24 letras o números.
@@ -22,7 +22,7 @@ use RayaCash\Service\MerchantService;
  * @property-read string $name El nombre de la empresa o de la persona, como lo mandaste: es para
  *     vos (quien paga ve el descriptor).
  * @property-read string $descriptor El nombre que ve quien paga: el titular del CVU de cada pago
- *     con este merchant, en mayúsculas y sin tildes, como lo registró el banco.
+ *     con este merchant, en mayúsculas y sin tildes, como lo guardamos.
  * @property-read string $tax_id Su CUIT o CUIL: 11 dígitos, sin guiones.
  * @property-read 'active'|'inactive' $status active: acepta pagos nuevos. inactive: lo
  *     desactivaste vos o nosotros (deactivated_by dice quién), y un pago nuevo con él da

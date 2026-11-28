@@ -31,6 +31,7 @@ final class InternalsTest extends TestCase
      * siguiente). Al publicar una, sumala acá.
      */
     private const PUBLISHED = [
+        '1.5.0' => 'a322d201b91cc2f8ba4dfb8d56f73b31433acc5b1d15b31a1d6c0b8cd1ad58cb',
         '1.4.0' => 'b33c030ea85556ef99ac286d2422e933fd98ebd2bf221b58c476a9ddf8391e1b',
         '1.3.0' => '1f01ae3af12b7ba1f6b338d44e6be646d48473a3823a2a9adc1b00c3f7ae3430',
         '1.2.0' => 'c8543395509f633c2e122c98fdbfeaa23f7101737cb8d084d7e045a3f39e220a',
