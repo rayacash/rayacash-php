@@ -657,7 +657,7 @@ final class ErrorsTest extends TestCase
         yield 'DESCRIPTOR_REJECTED' => [
             422,
             'DESCRIPTOR_REJECTED',
-            'El banco no aceptó el descriptor. Probá con otro.',
+            'No aceptamos ese descriptor. Probá con otro.',
             ['field' => 'descriptor'],
             UnprocessableEntityException::class,
             null,

@@ -5,9 +5,10 @@ declare(strict_types=1);
 // Merchants: da de alta una empresa que es tu cliente (su nombre, su descriptor y su CUIT o CUIL)
 // y crea un pago en su nombre, con el CVU a nombre de su descriptor; o lista tus merchants.
 //
-// ATENCIÓN: «alta» verifica el descriptor con el banco y crea el merchant en tu cuenta; «cobrar»
-// crea un pago que reserva un CVU hasta que vence. Probalo primero en un sandbox, con su clave
-// secreta de prueba (raya_sk_test_…): ahí el alta es al instante, sin pasar por el banco.
+// ATENCIÓN: «alta» verifica el descriptor y crea el merchant en tu cuenta; «cobrar» crea un pago
+// que reserva un CVU hasta que vence. Probalo primero en un sandbox, con su clave secreta de
+// prueba (raya_sk_test_…): ahí el alta es al instante y nunca da DESCRIPTOR_REJECTED ni
+// BANK_UNAVAILABLE.
 //
 //   export RAYA_SECRET_KEY=raya_sk_test_…
 //   php examples/cobrar-a-nombre-de-un-merchant.php alta <nombre> <descriptor> <cuit>
@@ -39,7 +40,7 @@ if ($command === 'alta' && $first !== null && $second !== null && $third !== nul
             ['idempotency_key' => Uuid::v4()],
         );
     } catch (UnprocessableEntityException $e) {
-        // DESCRIPTOR_REJECTED: el banco no aceptó ese descriptor. No se creó nada.
+        // DESCRIPTOR_REJECTED: no aceptamos ese descriptor. No se creó nada.
         echo "No se creó: {$e->getMessage()} ({$e->getErrorCode()})\n";
         exit(1);
     } catch (InvalidRequestException $e) {
@@ -47,7 +48,8 @@ if ($command === 'alta' && $first !== null && $second !== null && $third !== nul
         echo "No se creó: {$e->getMessage()} ({$e->getParam()})\n";
         exit(1);
     } catch (ApiException $e) {
-        // BANK_UNAVAILABLE, con getRetryAfter() en 120: el banco no respondió y no se creó nada.
+        // BANK_UNAVAILABLE, con getRetryAfter() en 120: no pudimos verificar el descriptor y
+        // no se creó nada.
         echo "No se creó: {$e->getMessage()} ({$e->getErrorCode()})\n";
         exit(1);
     }
