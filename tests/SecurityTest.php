@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
 use RayaCash\Exception\ApiConnectionException;
 use RayaCash\Exception\ApiException;
 use RayaCash\Exception\AuthenticationException;
@@ -593,6 +594,18 @@ final class SecurityTest extends TestCase
             '$merchant->reactivate' => static fn(): mixed => Merchant::constructFrom(
                 ['object' => 'merchant', 'id' => 'mch_x'],
             )->reactivate($other),
+            // Las cuentas dedicadas: por CVU es closeByCvu(), porque no tienen id.
+            'DedicatedAccount::create' => static fn(): mixed => DedicatedAccount::create(
+                ['amount' => 45000],
+                $other,
+            ),
+            'DedicatedAccount::retrieve' => static fn(): mixed
+                => DedicatedAccount::retrieve(Fixtures::DEDICATED_ACCOUNT_CVU, $other),
+            'DedicatedAccount::closeByCvu' => static fn(): mixed
+                => DedicatedAccount::closeByCvu(Fixtures::DEDICATED_ACCOUNT_CVU, $other),
+            '$dedicatedAccount->close' => static fn(): mixed => DedicatedAccount::constructFrom(
+                ['object' => 'dedicated_account', 'cvu' => Fixtures::DEDICATED_ACCOUNT_CVU],
+            )->close($other),
         ];
         foreach ($global as $name => $call) {
             yield "ApiException de {$name} con una clave por llamada" => [
@@ -1331,6 +1344,31 @@ final class SecurityTest extends TestCase
             \ArgumentCountError::class,
             '$merchant->reactivate recibe 1 argumento (options), no 2',
         ];
+        yield 'dedicatedAccounts->close' => [
+            static fn(MockApi $api): mixed => $api->client()->dedicatedAccounts->close(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'dedicatedAccounts->close recibe 2 argumentos (cvu y options), no 3',
+        ];
+        yield 'DedicatedAccount::closeByCvu' => [
+            static fn(MockApi $api): mixed => DedicatedAccount::closeByCvu(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'DedicatedAccount::closeByCvu recibe 2 argumentos (cvu y options), no 3',
+        ];
+        yield '$dedicatedAccount->close' => [
+            static fn(MockApi $api): mixed => DedicatedAccount::constructFrom(
+                ['object' => 'dedicated_account', 'cvu' => Fixtures::DEDICATED_ACCOUNT_CVU],
+            )->close([], ['api_key' => Fixtures::OTHER_KEY]),
+            \ArgumentCountError::class,
+            '$dedicatedAccount->close recibe 1 argumento (options), no 2',
+        ];
         yield 'testHelpers->payments->simulateTransfer' => [
             static fn(MockApi $api): mixed => $api->client()->testHelpers->payments
                 ->simulateTransfer('p', [], [], ['api_key' => Fixtures::OTHER_KEY]),
@@ -1486,6 +1524,13 @@ final class SecurityTest extends TestCase
             ),
             \TypeError::class,
             'payments->merchants->list no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        yield 'apiKey entre los parámetros de DedicatedAccount::create' => [
+            static fn(MockApi $api): mixed => DedicatedAccount::create(
+                ['amount' => 45000, 'apiKey' => Fixtures::OTHER_KEY],
+            ),
+            \TypeError::class,
+            'dedicatedAccounts->create no acepta apiKey entre los parámetros: va en las opciones',
         ];
         yield 'api_key entre los parámetros de payments->create con merchant' => [
             static fn(MockApi $api): mixed => $api->client()->payments->create(

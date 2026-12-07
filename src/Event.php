@@ -8,19 +8,24 @@ namespace RayaCash;
  * Un evento de webhook. Armalo con `Webhook::constructEvent(…)` o `$client->constructEvent(…)`.
  *
  * `$event->data->object` es el Transfer, el Payment, el ConnectOrder, la IdentityVerification,
- * la Invoice, el PspCustomer, la PspTransfer o el PspDocumentRequest tal como estaba cuando
- * ocurrió el evento. Los connect.order.* le llegan al dueño de la app (la cuenta conectada recibe
- * sus payment.*), y los identity.verification.* traen la verificación con person siempre en null:
- * para leerlo, pedí la verificación con retrieve(). Los invoice.* son de las facturas que emitís
- * con el Facturador, y los psp.*, de los clientes de tu empresa en Raya PSP. webhook.test (el
- * botón «Enviar evento de prueba») trae `{"object": "test", …}`: respondé 2xx e ignoralo. Pueden
- * sumarse tipos nuevos: tu código tiene que ignorarlos.
+ * la Invoice, el PspCustomer, la PspTransfer, el PspDocumentRequest, la DedicatedAccount o la
+ * DedicatedAccountTransfer tal como estaba cuando ocurrió el evento. Los connect.order.* le
+ * llegan al dueño de la app (la cuenta conectada recibe sus payment.*), y los
+ * identity.verification.* traen la verificación con person siempre en null: para leerlo, pedí la
+ * verificación con retrieve(). Los invoice.* son de las facturas que emitís con el Facturador,
+ * los psp.*, de los clientes de tu empresa en Raya PSP, y los dedicated_account.*, de tus cuentas
+ * dedicadas: la cuenta (created y closed) o una transferencia que le llegó (transfer_received y
+ * transfer_returned). webhook.test (el botón «Enviar evento de prueba») trae
+ * `{"object": "test", …}`: respondé 2xx e ignoralo. Pueden sumarse tipos nuevos: tu código tiene
+ * que ignorarlos.
  *
  * @property-read string $id evt_…: el mismo valor que el header Raya-Event-Id. Procesalo una vez.
  * @property-read 'event' $object
  * @property-read (
  *     'transfer.received'|'transfer.sent'|'transfer.failed'|'payment.created'
- *     |'payment.succeeded'|'payment.failed'|'payment.refunded'|'connect.order.created'
+ *     |'payment.succeeded'|'payment.failed'|'payment.refunded'
+ *     |'dedicated_account.created'|'dedicated_account.transfer_received'
+ *     |'dedicated_account.transfer_returned'|'dedicated_account.closed'|'connect.order.created'
  *     |'connect.order.succeeded'|'connect.order.failed'|'connect.order.refunded'
  *     |'identity.verification.verified'|'identity.verification.declined'
  *     |'identity.verification.expired'|'identity.verification.canceled'|'invoice.issued'
@@ -51,6 +56,10 @@ final class Event extends RayaObject
     public const TYPE_PAYMENT_SUCCEEDED = 'payment.succeeded';
     public const TYPE_PAYMENT_FAILED = 'payment.failed';
     public const TYPE_PAYMENT_REFUNDED = 'payment.refunded';
+    public const TYPE_DEDICATED_ACCOUNT_CREATED = 'dedicated_account.created';
+    public const TYPE_DEDICATED_ACCOUNT_TRANSFER_RECEIVED = 'dedicated_account.transfer_received';
+    public const TYPE_DEDICATED_ACCOUNT_TRANSFER_RETURNED = 'dedicated_account.transfer_returned';
+    public const TYPE_DEDICATED_ACCOUNT_CLOSED = 'dedicated_account.closed';
     public const TYPE_CONNECT_ORDER_CREATED = 'connect.order.created';
     public const TYPE_CONNECT_ORDER_SUCCEEDED = 'connect.order.succeeded';
     public const TYPE_CONNECT_ORDER_FAILED = 'connect.order.failed';

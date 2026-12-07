@@ -16,6 +16,8 @@ use RayaCash\Balance;
 use RayaCash\Checkout;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
+use RayaCash\DedicatedAccountTransfer;
 use RayaCash\Event;
 use RayaCash\Exception\ApiConnectionException;
 use RayaCash\Exception\ApiException;
@@ -97,6 +99,14 @@ function clientStyle(RayaClient $client, \Stringable $decimal): void
     // sería una lista, y create no acepta listas.
     assertType('array<string>', $payment->metadata);
     $client->payments->create(['amount' => 1, 'metadata' => (object) $payment->metadata]);
+    // Monto abierto (1.6.0): amount es opcional al crear y el de un pago puede ser null (hasta
+    // que llega la transferencia de un pago de monto abierto).
+    assertType('RayaCash\Payment', $client->payments->create([]));
+    assertType('RayaCash\Payment', $client->payments->create(['amount' => null]));
+    assertType(
+        'RayaCash\Payment',
+        $client->payments->create(['description' => 'Donación'], ['idempotency_key' => 'k']),
+    );
     assertType('RayaCash\Payment', $client->payments->retrieve('id'));
     assertType('RayaCash\Payment', $client->payments->refund('id', ['idempotency_key' => 'r']));
     // Node: payment.refund().
@@ -565,6 +575,110 @@ function merchants(RayaClient $client, Payment $payment): void
 }
 
 /**
+ * Las cuentas dedicadas: un CVU fijo por cliente, con tu clave secreta. status, closed_by y
+ * return_reason son strings abiertos (pueden sumarse valores); single_use, un bool.
+ */
+function dedicatedAccounts(RayaClient $client, \Stringable $decimal): void
+{
+    assertType('RayaCash\Service\DedicatedAccountService', $client->dedicatedAccounts);
+    $dedicatedAccount = $client->dedicatedAccounts->create(
+        [
+            'alias' => 'socio.8812',
+            'amount' => 45000,
+            'single_use' => true,
+            'description' => 'Cuenta del cliente 8812',
+            'external_reference' => 'cliente-8812',
+            'metadata' => ['cliente_id' => '8812'],
+        ],
+        ['idempotency_key' => 'k'],
+    );
+    assertType('RayaCash\DedicatedAccount', $dedicatedAccount);
+    assertType('RayaCash\RayaResponse|null', $dedicatedAccount->getLastResponse());
+    assertType("'dedicated_account'", $dedicatedAccount->object);
+    assertType("'dedicated_account'", DedicatedAccount::OBJECT_NAME);
+    assertType('string', $dedicatedAccount->cvu);
+    assertType('string|null', $dedicatedAccount->alias);
+    assertType('string', $dedicatedAccount->holder_name);
+    assertType('string', $dedicatedAccount->status);
+    assertType("'closed'", DedicatedAccount::STATUS_CLOSED);
+    assertType('float|int|null', $dedicatedAccount->amount);
+    assertType('bool', $dedicatedAccount->single_use);
+    assertType('string', $dedicatedAccount->currency);
+    assertType('string|null', $dedicatedAccount->description);
+    assertType('string|null', $dedicatedAccount->external_reference);
+    assertType('array<string>', $dedicatedAccount->metadata);
+    assertType('string', $dedicatedAccount->created_at);
+    assertType('string|null', $dedicatedAccount->closed_at);
+    assertType('string|null', $dedicatedAccount->closed_by);
+    assertType("'raya'", DedicatedAccount::CLOSED_BY_RAYA);
+    assertType("'single_use'", DedicatedAccount::CLOSED_BY_SINGLE_USE);
+    // Todo es opcional (sin nada, el body es {}): el monto en cualquiera de sus formas o en null,
+    // la metadata como stdClass, y las opciones de siempre, sin la clave de idempotencia.
+    assertType('RayaCash\DedicatedAccount', $client->dedicatedAccounts->create());
+    assertType(
+        'RayaCash\DedicatedAccount',
+        $client->dedicatedAccounts->create(
+            ['amount' => $decimal, 'metadata' => (object) ['a' => 'b']],
+            ['timeout' => 90, 'max_network_retries' => 0],
+        ),
+    );
+    assertType(
+        'RayaCash\DedicatedAccount',
+        $client->dedicatedAccounts->create(['amount' => null, 'alias' => null]),
+    );
+    // single_use en false o en null es como no mandarlo.
+    assertType(
+        'RayaCash\DedicatedAccount',
+        $client->dedicatedAccounts->create(['amount' => 45000, 'single_use' => false]),
+    );
+    assertType(
+        'RayaCash\DedicatedAccount',
+        $client->dedicatedAccounts->create(['single_use' => null]),
+    );
+    assertType(
+        'RayaCash\DedicatedAccount',
+        $client->dedicatedAccounts->retrieve('0000123360268641645335'),
+    );
+    assertType(
+        'RayaCash\DedicatedAccount',
+        $client->dedicatedAccounts->close('0000123360268641645335', ['idempotency_key' => 'k']),
+    );
+    // Desde la cuenta que ya tenés.
+    assertType('RayaCash\DedicatedAccount', $dedicatedAccount->close());
+
+    // En los webhooks, la cuenta o la transferencia salen con instanceof.
+    $object = $client->constructEvent('{}', 't=1,v1=x', 'whsec_x')->data->object;
+    if ($object instanceof DedicatedAccountTransfer) {
+        assertType("'dedicated_account.transfer'", $object->object);
+        assertType('string', $object->id);
+        assertType('string', $object->dedicated_account);
+        assertType('string', $object->status);
+        assertType("'returned'", DedicatedAccountTransfer::STATUS_RETURNED);
+        assertType('float|int|null', $object->amount);
+        assertType('RayaCash\DedicatedAccountTransfer\Payer|null', $object->payer);
+        assertType('string|null', $object->payer?->name);
+        assertType('string|null', $object->payer?->tax_id);
+        assertType('string|null', $object->payer?->account);
+        assertType('string|null', $object->reference);
+        assertType('string|null', $object->external_reference);
+        assertType('array<string>', $object->metadata);
+        assertType('string|null', $object->return_reason);
+        assertType(
+            "'amount_mismatch'",
+            DedicatedAccountTransfer::RETURN_REASON_AMOUNT_MISMATCH,
+        );
+        assertType('string', $object->created_at);
+        assertType('string|null', $object->returned_at);
+    } elseif ($object instanceof DedicatedAccount) {
+        assertType('RayaCash\DedicatedAccount', $object);
+        assertType('string|null', $object->closed_at);
+        // dedicated_account.closed de una de un solo uso: closed_by en single_use.
+        assertType('bool', $object->single_use);
+        assertType('string|null', $object->closed_by);
+    }
+}
+
+/**
  * Un sandbox, con su clave secreta de prueba: el test helper devuelve un Payment o un
  * ConnectOrder (según el id), y los eventos traen livemode.
  */
@@ -687,6 +801,9 @@ function globalStyle(): void
     assertType('RayaCash\Payment', $payment->refund());
     // Python: Payment.refund("id"). PHP no deja tener un refund estático y otro de instancia.
     assertType('RayaCash\Payment', Payment::refundById('id'));
+    // Sin amount: un pago de monto abierto, también con el estilo global.
+    assertType('RayaCash\Payment', Payment::create([]));
+    assertType('RayaCash\Payment', Payment::create(['amount' => null, 'description' => 'Seña']));
     // Node.
     assertType('RayaCash\Payment', Payment::constructFrom(['object' => 'payment']));
     // Raya Connect: OAuth::token no necesita la clave global.
@@ -796,6 +913,17 @@ function globalStyle(): void
         'RayaCash\Payment',
         Payment::create(['amount' => 8500, 'merchant' => 'mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H']),
     );
+    // Las cuentas dedicadas, con la clave secreta global. Por CVU, el cierre es closeByCvu():
+    // close() es de la cuenta que ya tenés.
+    $dedicatedAccount = DedicatedAccount::create(['amount' => 45000]);
+    assertType('RayaCash\DedicatedAccount', $dedicatedAccount);
+    assertType('RayaCash\DedicatedAccount', DedicatedAccount::create());
+    assertType('RayaCash\DedicatedAccount', DedicatedAccount::retrieve('0000123360268641645335'));
+    assertType(
+        'RayaCash\DedicatedAccount',
+        DedicatedAccount::closeByCvu('0000123360268641645335', ['idempotency_key' => 'k']),
+    );
+    assertType('RayaCash\DedicatedAccount', $dedicatedAccount->close());
 }
 
 /**
@@ -975,13 +1103,17 @@ function objects(Payment $payment, Transfer $transfer, Event $event, Balance $ba
     assertType("'expired'|'failed'|'pending'|'refunded'|'succeeded'", $payment->status);
     assertType("'succeeded'", Payment::STATUS_SUCCEEDED);
     assertType("'amount_mismatch'|null", $payment->failure_code);
+    // null en un pago de monto abierto, hasta que llega la transferencia (1.6.0).
+    assertType('float|int|null', $payment->amount);
     assertType('float|int|null', $payment->amount_received);
     assertType('string|null', $payment->paid_at);
     // Con los checkout.* de la 1.1.0: la API ya no los manda (los trae un evento viejo reenviado).
     assertType(
         "'checkout.created'|'checkout.failed'|'checkout.refunded'|'checkout.succeeded'"
         . "|'connect.order.created'|'connect.order.failed'|'connect.order.refunded'"
-        . "|'connect.order.succeeded'|'identity.verification.canceled'"
+        . "|'connect.order.succeeded'|'dedicated_account.closed'|'dedicated_account.created'"
+        . "|'dedicated_account.transfer_received'|'dedicated_account.transfer_returned'"
+        . "|'identity.verification.canceled'"
         . "|'identity.verification.declined'|'identity.verification.expired'"
         . "|'identity.verification.verified'|'invoice.failed'|'invoice.issued'"
         . "|'invoice.rejected'|'payment.created'|'payment.failed'"
@@ -1007,6 +1139,16 @@ function objects(Payment $payment, Transfer $transfer, Event $event, Balance $ba
     assertType("'invoice.issued'", Event::TYPE_INVOICE_ISSUED);
     assertType("'invoice.rejected'", Event::TYPE_INVOICE_REJECTED);
     assertType("'invoice.failed'", Event::TYPE_INVOICE_FAILED);
+    assertType("'dedicated_account.created'", Event::TYPE_DEDICATED_ACCOUNT_CREATED);
+    assertType(
+        "'dedicated_account.transfer_received'",
+        Event::TYPE_DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+    );
+    assertType(
+        "'dedicated_account.transfer_returned'",
+        Event::TYPE_DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+    );
+    assertType("'dedicated_account.closed'", Event::TYPE_DEDICATED_ACCOUNT_CLOSED);
     assertType('string', $balance->currency);
     // Lo que no tiene tipo en la doc, por nombre: mixed (un campo nuevo de la API, por ejemplo).
     assertType('mixed', $payment['campo_nuevo']);

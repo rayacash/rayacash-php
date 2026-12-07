@@ -24,6 +24,7 @@ namespace RayaCash\Tests\Types\Data;
 
 use RayaCash\Checkout;
 use RayaCash\ConnectOrder;
+use RayaCash\DedicatedAccount;
 use RayaCash\IdentityVerification;
 use RayaCash\Invoice;
 use RayaCash\Merchant;
@@ -284,6 +285,35 @@ function expectErrors(RayaClient $client, Payment $payment, ?string $header, str
     // Los campos se documentan de solo lectura (@property-read).
     // error: assign.propertyReadOnly: Property RayaCash\Merchant::$descriptor is not writable
     $merchant->descriptor = 'OTRO';
+
+    // Las cuentas dedicadas: amount es un monto, no un bool…
+    // error: argument.type: Parameter #1 $params
+    $client->dedicatedAccounts->create(['amount' => true]);
+
+    // …metadata es de string a string…
+    // error: argument.type: Parameter #1 $params
+    $client->dedicatedAccounts->create(['metadata' => ['cliente_id' => 8812]]);
+
+    // …single_use es un bool, no el texto 'true' ni un 1…
+    // error: argument.type: Parameter #1 $params
+    $client->dedicatedAccounts->create(['single_use' => 'true']);
+    // error: argument.type: Parameter #1 $params
+    $client->dedicatedAccounts->create(['single_use' => 1]);
+
+    // …y el CVU va como string: como número pierde los ceros de adelante.
+    // error: argument.type: Parameter #1 $cvu
+    $client->dedicatedAccounts->retrieve(123360268641645335);
+
+    // Por CVU, con el estilo global, es DedicatedAccount::closeByCvu(): close() es de la cuenta
+    // que ya tenés.
+    // error: method.staticCall: RayaCash\DedicatedAccount::close()
+    // error: argument.type: Parameter #1 $options
+    DedicatedAccount::close('0000123360268641645335');
+
+    // Los campos se documentan de solo lectura (@property-read).
+    $dedicatedAccount = DedicatedAccount::retrieve('0000123360268641645335');
+    // error: assign.propertyReadOnly: Property RayaCash\DedicatedAccount::$status is not writable
+    $dedicatedAccount->status = 'closed';
 
     // Los nombres de la 1.1.0 (alias deprecados) piden lo mismo que los nuevos: fee es un monto…
     // error: argument.type: Parameter #1 $params

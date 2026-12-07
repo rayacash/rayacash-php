@@ -7,6 +7,8 @@ namespace RayaCash\Internal;
 use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
+use RayaCash\DedicatedAccountTransfer;
 use RayaCash\Event;
 use RayaCash\IdentityVerification;
 use RayaCash\IdentityVerificationFiles;
@@ -38,6 +40,8 @@ final class ObjectTypes
         'checkout' => ConnectOrder::class,
         'connect.order' => ConnectOrder::class,
         'connect.payout' => ConnectPayout::class,
+        'dedicated_account' => DedicatedAccount::class,
+        'dedicated_account.transfer' => DedicatedAccountTransfer::class,
         'event' => Event::class,
         'identity.verification' => IdentityVerification::class,
         'identity.verification_files' => IdentityVerificationFiles::class,
@@ -60,6 +64,8 @@ final class ObjectTypes
         Balance::class => 'un saldo',
         ConnectOrder::class => 'un pago de Connect',
         ConnectPayout::class => 'un payout',
+        DedicatedAccount::class => 'una cuenta dedicada',
+        DedicatedAccountTransfer::class => 'una transferencia a una cuenta dedicada',
         IdentityVerification::class => 'una verificación',
         IdentityVerificationFiles::class => 'el objeto de las imágenes de una verificación',
         Invoice::class => 'una factura',

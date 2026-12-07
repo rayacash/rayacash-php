@@ -19,6 +19,7 @@ use RayaCash\Internal\UserAgent;
 use RayaCash\Internal\Validation;
 use RayaCash\Service\BalanceService;
 use RayaCash\Service\ConnectService;
+use RayaCash\Service\DedicatedAccountService;
 use RayaCash\Service\IdentityService;
 use RayaCash\Service\InvoiceService;
 use RayaCash\Service\OAuthService;
@@ -48,6 +49,9 @@ use RayaCash\Service\UserService;
  *
  * Si cobrás en nombre de empresas que son tus clientes, `$client->payments->merchants` las da de
  * alta (los merchants), y cada pago con merchant sale con un CVU a nombre de su descriptor.
+ *
+ * Con `$client->dedicatedAccounts`, cada cliente que te paga tiene su propio CVU, fijo (una cuenta
+ * dedicada): lo que transfiere se suma a tu saldo como un cobro y te avisamos por webhook.
  *
  * Si tu cuenta de empresa tiene Raya PSP activado, `$client->psp` les da a tus clientes una
  * cuenta con un CVU a su nombre y transfiere en su nombre, con tu clave secreta.
@@ -82,6 +86,12 @@ class RayaClient
      * las empresas que son tus clientes).
      */
     public readonly PaymentService $payments;
+
+    /**
+     * Cuentas dedicadas: un CVU fijo (con su alias) para cada cliente que te paga, con tu clave
+     * secreta. Lo que llega se suma a tu saldo como un cobro.
+     */
+    public readonly DedicatedAccountService $dedicatedAccounts;
 
     /** Canjear el code de una cuenta que conectó tu aplicación por su access_token. */
     public readonly OAuthService $oauth;
@@ -251,6 +261,7 @@ class RayaClient
         $this->balance = new BalanceService($this->requestor);
         $this->transfers = new TransferService($this->requestor);
         $this->payments = new PaymentService($this->requestor);
+        $this->dedicatedAccounts = new DedicatedAccountService($this->requestor);
         $this->oauth = new OAuthService($this->requestor);
         $this->users = new UserService($this->requestor);
         $this->connect = new ConnectService($this->requestor);

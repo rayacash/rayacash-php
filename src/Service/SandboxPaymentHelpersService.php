@@ -42,6 +42,10 @@ class SandboxPaymentHelpersService
      * con lo simulado en amount_received. El saldo de prueba sube por lo recibido y los webhooks
      * salen como siempre, con livemode en false.
      *
+     * En un pago de monto abierto (creado sin amount), amount es obligatorio: sin él da
+     * InvalidRequestException con getErrorCode() === 'PARAMETER_MISSING' y amount en getParam().
+     * Con él, el pago queda succeeded (nunca failed), con amount y amount_received en lo simulado.
+     *
      * Devuelve el Payment o, si $paymentId es el id de un pago de Raya Connect de una app del
      * sandbox, su ConnectOrder: distinguilos con instanceof. Si el pago ya no está pending (ya
      * simulado, reembolsado o vencido), da ConflictException con getErrorCode() ===
@@ -55,7 +59,7 @@ class SandboxPaymentHelpersService
      *
      * @param array{amount?: int|float|string|\Stringable|null} $params amount, lo que se simula
      *     recibir, en pesos con hasta 2 decimales (lo mismo que acepta payments->create); sin él,
-     *     el monto exacto del pago.
+     *     el monto exacto del pago (en uno de monto abierto, obligatorio).
      * @param array{
      *     api_key?: string|null,
      *     timeout?: int|float|null,
@@ -86,7 +90,9 @@ class SandboxPaymentHelpersService
             "['amount' => 1500]",
         );
         $amount = $values['amount'] ?? null;
-        // Sin amount no va body, como en un reembolso: la API simula el monto exacto del pago.
+        // Sin amount no va body, como en un reembolso: la API simula el monto exacto del pago. Un
+        // pago de monto abierto no tiene monto exacto y la API responde PARAMETER_MISSING: acá no
+        // se sabe si el pago es de monto abierto (solo viaja su id), así que no se valida antes.
         $body = $amount === null ? null : ['amount' => Encoding::canonicalAmount($amount)];
         $path = '/v1/test/payments/' . Encoding::pathId('paymentId', $paymentId)
             . '/simulate_transfer';

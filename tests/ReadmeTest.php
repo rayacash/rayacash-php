@@ -8,6 +8,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
+use RayaCash\DedicatedAccountTransfer;
 use RayaCash\Event;
 use RayaCash\Exception\ApiConnectionException;
 use RayaCash\Exception\AuthenticationException;
@@ -71,6 +73,7 @@ final class ReadmeTest extends TestCase
         'invoice' => [Invoice::class],
         'message' => [Invoice\ArcaMessage::class],
         'merchant' => [Merchant::class],
+        'dedicatedAccount' => [DedicatedAccount::class],
         'object' => [
             Payment::class,
             Transfer::class,
@@ -79,6 +82,8 @@ final class ReadmeTest extends TestCase
             PspTransfer::class,
             PspDocumentRequest::class,
             Invoice::class,
+            DedicatedAccount::class,
+            DedicatedAccountTransfer::class,
         ],
         'page' => [ListObject::class],
         'event' => [Event::class],
@@ -152,6 +157,42 @@ final class ReadmeTest extends TestCase
         'DESCRIPTOR_REJECTED',
     ];
 
+    /** Los 2 códigos de las cuentas dedicadas: van en «Errores» y en «Cuentas dedicadas». */
+    private const DEDICATED_ACCOUNT_CODES = ['DEDICATED_ACCOUNT_NOT_FOUND', 'ALIAS_UNAVAILABLE'];
+
+    /** Los 4 eventos de las cuentas dedicadas: van en «Webhooks» y en «Cuentas dedicadas». */
+    private const DEDICATED_ACCOUNT_EVENTS = [
+        'dedicated_account.created',
+        'dedicated_account.transfer_received',
+        'dedicated_account.transfer_returned',
+        'dedicated_account.closed',
+    ];
+
+    /**
+     * Las palabras que los textos de las cuentas dedicadas nunca usan, porque nombran el caso de
+     * uso de alguien (los textos dicen «cliente», «quien te paga»). Van armadas, así el grep del
+     * repo sigue limpio, como el competidor de testTheSourcesDoNotNameOtherProviders().
+     */
+    private const DEDICATED_ACCOUNT_BANNED = [
+        'cole' . 'gio',
+        'escu' . 'ela',
+        'fami' . 'lia',
+        'alum' . 'no',
+        'cuo' . 'ta',
+        'matr[ií]' . 'cula',
+    ];
+
+    /**
+     * Lo que los textos de las cuentas dedicadas nunca dicen: cómo se habilitan (ni un «piloto»).
+     * Si tu cuenta todavía no las tiene, API_NOT_ENABLED va solo entre los errores de su sección.
+     */
+    private const DEDICATED_ACCOUNT_ENABLEMENT = [
+        'se habilitan',
+        'habilitan por cuenta',
+        'cuenta por cuenta',
+        'piloto',
+    ];
+
     /** Los 3 eventos del Facturador: van en «Webhooks». */
     private const INVOICE_EVENTS = ['invoice.issued', 'invoice.rejected', 'invoice.failed'];
 
@@ -163,6 +204,10 @@ final class ReadmeTest extends TestCase
         'certificate_expired',
         'disabled',
     ];
+
+    /** Donde se activan los payouts: Transferencias, en Negocios › Connect del dashboard. */
+    private const PAYOUTS_ACTIVATION_LINK = '[Transferencias]'
+        . '(https://raya.cash/dashboard/connect/payouts)';
 
     public function testTheReadmeHasPhpExamples(): void
     {
@@ -445,9 +490,10 @@ final class ReadmeTest extends TestCase
     }
 
     /**
-     * «Merchants», entre «Webhooks» y «Raya Connect»: el índice, el link a la referencia, desde qué
-     * versión existe, el flujo en orden (crear, cobrar en su nombre, actualizar, desactivar,
-     * reactivar y listar), lo que tarda la verificación del descriptor y lo que no se reintenta,
+     * «Merchants», entre «Webhooks» y «Cuentas dedicadas» (antes de «Raya Connect»): el índice,
+     * el link a la referencia, desde qué versión existe, el flujo en orden (crear, cobrar en su
+     * nombre, actualizar, desactivar, reactivar y listar), lo que tarda la verificación del
+     * descriptor y lo que no se reintenta,
      * merchant en el pago (que puede faltar), el piloto, los datos personales y ningún precio; los
      * 3 códigos en «Errores», las escrituras en «Idempotencia» y lo que cambia en el sandbox y al
      * salir de él. Nunca nombra cómo se emiten los CVUs por dentro, y el descriptor lo verificamos
@@ -457,7 +503,8 @@ final class ReadmeTest extends TestCase
     {
         $readme = self::readme();
         self::assertStringContainsString(
-            "- [Webhooks](#webhooks)\n- [Merchants](#merchants)\n- [Raya Connect](#raya-connect)\n",
+            "- [Webhooks](#webhooks)\n- [Merchants](#merchants)\n"
+                . "- [Cuentas dedicadas](#cuentas-dedicadas)\n",
             $readme,
         );
         self::assertGreaterThan(
@@ -559,6 +606,327 @@ final class ReadmeTest extends TestCase
     }
 
     /**
+     * «Cuentas dedicadas», justo después de «Merchants» (antes de «Raya Connect»): el índice, el
+     * link a la referencia, desde qué versión existe, el flujo en orden (crear, el webhook de lo
+     * que llega, consultar y cerrar), API_NOT_ENABLED solo entre sus errores (nunca cómo se
+     * habilitan ni un «piloto»), lo que tarda y lo que no se reintenta, el monto fijo, que cerrar
+     * es definitivo, que no hay listado, ninguna nota de datos personales, ningún precio y una
+     * clave por alta en el ejemplo; los 2 códigos en «Errores», los 4 eventos en «Webhooks»,
+     * create y close en «Idempotencia», que todavía no están en el sandbox, solo payer (quien
+     * transfiere) en «Seguridad» y su ítem, el último, en «Antes de empezar», sin API_NOT_ENABLED.
+     */
+    public function testTheDedicatedAccountsSectionTellsTheFlowTheErrorsAndTheEvents(): void
+    {
+        $readme = self::readme();
+        self::assertStringContainsString(
+            "- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
+                . "- [Raya Connect](#raya-connect)\n",
+            $readme,
+        );
+        $merchants = strpos($readme, "\n## Merchants\n");
+        $start = strpos($readme, "\n## Cuentas dedicadas\n");
+        self::assertIsInt($merchants);
+        self::assertIsInt($start);
+        self::assertSame($start, strpos($readme, "\n## ", $merchants + 1));
+        self::assertSame(
+            strpos($readme, "\n## Raya Connect\n"),
+            strpos($readme, "\n## ", $start + 1),
+        );
+        $section = self::section($readme, 'Cuentas dedicadas');
+        self::assertStringContainsString('https://raya.cash/api/dedicated-accounts', $section);
+        self::assertStringContainsString(
+            '`$client->dedicatedAccounts` existe desde la 1.6.0.',
+            $section,
+        );
+        $position = 0;
+        foreach (
+            [
+                'dedicatedAccounts->create(',
+                'dedicated_account.transfer_received',
+                'dedicatedAccounts->retrieve(',
+                'dedicatedAccounts->close(',
+            ] as $step
+        ) {
+            $found = strpos($section, $step, $position);
+            self::assertNotFalse($found, $step);
+            $position = $found;
+        }
+        foreach (
+            [
+                'Puede tardar hasta 45 s',
+                '`$e->getRetryAfter()` en 120: el SDK no lo reintenta solo y no se creó nada',
+                "`getErrorCode() === 'ALIAS_UNAVAILABLE'`",
+                "`\$e->getData()['limit'] === 'daily'`",
+                "`getErrorCode() === 'TEMPORARILY_UNAVAILABLE'`",
+                "`getErrorCode() === 'MERCHANT_NOT_CONFIGURED'`",
+                'hasta 99999999.99 por transferencia',
+                'No se puede reembolsar por la API.',
+                'Cerrar es definitivo',
+                'No hay un listado de cuentas.',
+                'reenviá los eventos desde [Developers › Webhooks]',
+                "`getErrorCode() === 'DESTINATION_NOT_SUPPORTED'`",
+                '`RAYA CASH`',
+                '`DedicatedAccount::create([…])`, `retrieve($cvu)` y `closeByCvu($cvu)`',
+                '[`examples/cuentas-dedicadas.php`]',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        // API_NOT_ENABLED, solo entre los errores y con el texto de la referencia: nunca cómo se
+        // habilitan (testTheDedicatedAccountsTextsNeverTellHowTheyAreEnabled) ni un «piloto».
+        preg_match('/^- \*\*Los errores nuevos\*\*.*$/mu', $section, $errorsLine);
+        self::assertStringContainsString(
+            'Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, cada llamada da '
+                . "`PermissionDeniedException` con `getErrorCode() === 'API_NOT_ENABLED'`: "
+                . 'escribinos a soporte@raya.cash.',
+            $errorsLine[0] ?? '',
+        );
+        self::assertSame(1, substr_count($section, 'API_NOT_ENABLED'));
+        self::assertStringNotContainsStringIgnoringCase('piloto', $section);
+        // Sin nota de datos personales (la de payer va en «Seguridad»), sin precios ni cómo se
+        // emiten los CVUs.
+        self::assertStringNotContainsStringIgnoringCase('datos personales', $section);
+        self::assertDoesNotMatchRegularExpression('/\$\s?\d/', $section);
+        // El ejemplo crea la cuenta con amount y sin alias, en $dedicatedAccount ($account es
+        // de quien integra: está en FOREIGN).
+        preg_match_all('/^```php\n(.*?)^```$/ms', $section, $blocks);
+        self::assertCount(2, $blocks[1]);
+        self::assertStringContainsString(
+            "\$dedicatedAccount = \$client->dedicatedAccounts->create(\n    [\n"
+                . "        'amount' => 45000,\n",
+            $blocks[1][0],
+        );
+        self::assertDoesNotMatchRegularExpression('/\$account\b/', $section);
+        // Cada alta con su propia clave: con otros parámetros, la misma da IDEMPOTENCY_KEY_REUSED.
+        preg_match_all("/'idempotency_key' => ([^\],]+)\]/", $blocks[1][0], $keys);
+        self::assertCount(2, $keys[1]);
+        self::assertSame($keys[1], array_unique($keys[1]));
+        $errors = self::section($readme, 'Errores');
+        foreach (self::DEDICATED_ACCOUNT_CODES as $code) {
+            self::assertStringContainsString("`{$code}`", $errors, $code);
+            self::assertStringContainsString("`{$code}`", $section, $code);
+        }
+        $webhooks = self::section($readme, 'Webhooks');
+        foreach (self::DEDICATED_ACCOUNT_EVENTS as $type) {
+            self::assertStringContainsString("`{$type}`", $webhooks, $type);
+            self::assertStringContainsString("`{$type}`", $section, $type);
+        }
+        self::assertStringContainsString(
+            '(`dedicatedAccounts->create` y `close`) también es opcional pero recomendada',
+            self::section($readme, 'Idempotencia'),
+        );
+        // Todavía no en el sandbox: en su sección y en la línea de lo que todavía no está.
+        self::assertStringContainsString("`getErrorCode() === 'SANDBOX_NOT_SUPPORTED'`", $section);
+        preg_match(
+            '/^- \*\*Lo que todavía no está disponible en el sandbox:\*\*.*$/mu',
+            self::section($readme, 'Sandbox'),
+            $line,
+        );
+        self::assertStringContainsString(
+            'Las [cuentas dedicadas](#cuentas-dedicadas) (`dedicatedAccounts`) todavía no están '
+                . 'disponibles en el sandbox',
+            $line[0] ?? '',
+        );
+        // Lo de quien transfiere son datos personales: es la única nota de privacidad de las
+        // cuentas dedicadas (de description, external_reference y metadata no dice nada).
+        preg_match(
+            '/^- \*\*En las cuentas dedicadas,\*\* `payer` .*$/mu',
+            self::section($readme, 'Seguridad'),
+            $security,
+        );
+        self::assertStringContainsString('son datos personales', $security[0] ?? '');
+        self::assertStringContainsString('no los escribas en logs', $security[0] ?? '');
+        foreach (['`description`', '`external_reference`', '`metadata`', 'sensibles'] as $text) {
+            self::assertStringNotContainsString($text, $security[0] ?? '', $text);
+        }
+        // Su ítem de «Antes de empezar» es el último: los anteriores tienen sus números fijos.
+        preg_match_all(
+            '/^(\d+)\. \*\*(.+?)\*\*(.*)$/mu',
+            self::section($readme, 'Antes de empezar'),
+            $items,
+            PREG_SET_ORDER,
+        );
+        $last = $items[count($items) - 1] ?? [];
+        self::assertSame(
+            [(string) count($items), 'Para darle a cada cliente que te paga su propio CVU:'],
+            [$last[1] ?? null, $last[2] ?? null],
+        );
+        foreach (
+            [
+                '`SANDBOX_NOT_SUPPORTED`',
+                'Ver [Cuentas dedicadas](#cuentas-dedicadas).',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $last[3] ?? '', $text);
+        }
+        // Lo que hace falta empieza por tu negocio configurado: nada de cómo se habilitan, y
+        // API_NOT_ENABLED va solo en la sección.
+        self::assertStringStartsWith(
+            ' tu negocio configurado en [Configuración › Negocio]'
+                . '(https://raya.cash/dashboard/settings/business)',
+            $last[3] ?? '',
+        );
+        self::assertStringNotContainsString('API_NOT_ENABLED', $last[3] ?? '');
+        self::assertStringNotContainsStringIgnoringCase('habilit', $last[3] ?? '');
+    }
+
+    /**
+     * Las cuentas dedicadas se cuentan sin el caso de uso de nadie: ni su sección del README, ni su
+     * bloque de la 1.6.0 en el CHANGELOG, ni su ejemplo, ni sus archivos de src/ usan las palabras
+     * de DEDICATED_ACCOUNT_BANNED. Solo esos textos: los de otras funciones no se miran.
+     */
+    public function testTheDedicatedAccountsTextsNeverNameAUseCase(): void
+    {
+        $banned = '/' . implode('|', self::DEDICATED_ACCOUNT_BANNED) . '/iu';
+        // La regla atrapa las palabras con mayúsculas y con o sin tilde, también en plural.
+        foreach (self::DEDICATED_ACCOUNT_BANNED as $word) {
+            $sample = strtoupper(str_replace('[ií]', 'i', $word)) . 's';
+            self::assertMatchesRegularExpression($banned, $sample);
+        }
+        $texts = self::dedicatedAccountTexts();
+        foreach ($texts as $where => $text) {
+            self::assertStringContainsStringIgnoringCase('dedicad', $text, $where);
+            self::assertDoesNotMatchRegularExpression($banned, $text, $where);
+        }
+        // El ejemplo avisa, antes que nada, que crea un CVU de verdad.
+        self::assertStringContainsString(
+            '// ATENCIÓN: crea un CVU real.',
+            $texts['examples/cuentas-dedicadas.php'],
+        );
+    }
+
+    /**
+     * Las cuentas dedicadas nunca cuentan cómo se habilitan: ni su sección del README, ni su bloque
+     * de la 1.6.0 en el CHANGELOG, ni su ejemplo, ni sus archivos de src/ usan las frases de
+     * DEDICATED_ACCOUNT_ENABLEMENT (ni «piloto»), con mayúsculas o sin ellas. Si tu cuenta todavía
+     * no las tiene, API_NOT_ENABLED va solo entre los errores de la sección.
+     */
+    public function testTheDedicatedAccountsTextsNeverTellHowTheyAreEnabled(): void
+    {
+        foreach (self::dedicatedAccountTexts() as $where => $text) {
+            foreach (self::DEDICATED_ACCOUNT_ENABLEMENT as $phrase) {
+                self::assertStringNotContainsStringIgnoringCase($phrase, $text, $where);
+            }
+        }
+    }
+
+    /**
+     * Tampoco tienen la nota de datos sensibles de description, external_reference y metadata
+     * (salió el 2026-12-05): solo queda la de payer. Sin los cortes de línea de los docblocks.
+     */
+    public function testTheDedicatedAccountsTextsHaveNoSensitiveDataNote(): void
+    {
+        foreach (self::dedicatedAccountTexts() as $where => $text) {
+            $flat = (string) preg_replace('/\s*\n\s*(\*\s+|\/\/\s*)?/', ' ', $text);
+            foreach (['datos personales sensibles', 'no pongas datos personales'] as $phrase) {
+                self::assertStringNotContainsStringIgnoringCase($phrase, $flat, $where);
+            }
+        }
+    }
+
+    /**
+     * El bloque de las cuentas dedicadas en el CHANGELOG: en la sección de la 1.6.0, con los 3
+     * endpoints, los 4 eventos, los 2 códigos y lo que PHP hace distinto
+     * (DedicatedAccount::closeByCvu()).
+     */
+    public function testTheChangelogTellsTheDedicatedAccounts(): void
+    {
+        $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
+        $version = strpos($changelog, "\n## 1.6.0");
+        self::assertIsInt($version);
+        $block = self::changelogDedicatedAccounts();
+        $start = strpos($changelog, $block);
+        self::assertIsInt($start);
+        self::assertGreaterThan($version, $start);
+        self::assertLessThan(strpos($changelog, "\n## ", $version + 1), $start);
+        foreach (
+            [
+                'POST /v1/dedicated_accounts`',
+                'GET /v1/dedicated_accounts/:cvu`',
+                'POST /v1/dedicated_accounts/:cvu/close`',
+                '`DedicatedAccount::closeByCvu($cvu)`',
+                '`examples/cuentas-dedicadas.php`',
+                ...self::DEDICATED_ACCOUNT_CODES,
+                ...self::DEDICATED_ACCOUNT_EVENTS,
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $block, $text);
+        }
+        self::assertStringNotContainsStringIgnoringCase('piloto', $block);
+    }
+
+    /**
+     * Las cuentas de un solo uso (single_use), en «Cuentas dedicadas»: el parámetro, en su lugar
+     * entre los de create; la primera transferencia que aceptamos la cierra (closed_by en
+     * single_use, y llegan transfer_received y closed, en cualquier orden); las que no aceptamos
+     * no la usan, las que llegan después se devuelven, de dos a la vez aceptamos una y se puede
+     * cerrar antes; closed_by con su valor nuevo y el campo en la cuenta. Y lo mismo en el bloque
+     * de la 1.6.0 del CHANGELOG.
+     */
+    public function testTheDedicatedAccountsSectionTellsTheSingleUseAccounts(): void
+    {
+        $section = self::section(self::readme(), 'Cuentas dedicadas');
+        // Los parámetros de create, en el orden de la API: single_use entre amount y description.
+        preg_match('/^- \*\*`create` recibe\*\*.*$/mu', $section, $line);
+        $receives = $line[0] ?? '';
+        $position = 0;
+        foreach (
+            [
+                '`alias` (',
+                '`amount` (',
+                '`single_use` (',
+                '`description`',
+                '`external_reference` (',
+                '`metadata` (',
+            ] as $param
+        ) {
+            $found = strpos($receives, $param, $position);
+            self::assertNotFalse($found, $param);
+            $position = $found;
+        }
+        foreach (
+            [
+                "Y con `'single_use' => true` es de un solo uso",
+                '`single_use` (`true` para que acepte una sola transferencia; sin él, o en `false` '
+                    . 'o `null`, no se cierra sola y sigue aceptando las que cumplen sus reglas)',
+                "- **De un solo uso** (`'single_use' => true`",
+                'la cerramos sola, en ese mismo momento',
+                '`closed_by` en `single_use` (`DedicatedAccount::CLOSED_BY_SINGLE_USE`)',
+                '`closed_at` en cuándo la aceptamos',
+                'te llegan `dedicated_account.transfer_received` y `dedicated_account.closed` '
+                    . '(pueden llegar en cualquier orden)',
+                'no la usan: se devuelven y la cuenta sigue `active`',
+                'Las que llegan después de usada se devuelven (con `return_reason` en '
+                    . '`account_closed`)',
+                'desde la app o la web de Raya ya no se le puede transferir',
+                'Si llegan dos a la vez, aceptamos una sola y la otra se devuelve.',
+                'La podés cerrar antes de que se use (queda con `closed_by` en `account`), y '
+                    . 'cerrar una ya usada la devuelve como está.',
+                // closed_by con su valor nuevo, y el campo de la cuenta, después de amount.
+                '`single_use`, era de un solo uso y ya la usaron; pueden sumarse valores',
+                '`amount` (`null`: cualquier monto), `single_use` (`true` si es de un solo uso), '
+                    . '`currency`',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        $block = self::changelogDedicatedAccounts();
+        foreach (
+            [
+                "'amount' => …, 'single_use' => …, 'description' => …",
+                '(`alias`, `amount`, `single_use`, `description`, `external_reference` y '
+                    . '`metadata`)',
+                "- Cuentas de un solo uso: con `'single_use' => true`",
+                '`DedicatedAccount::CLOSED_BY_SINGLE_USE`',
+                '`amount` (`null`: cualquier monto), `single_use` (`bool`)',
+                'Los `status`, `closed_by` y `return_reason` van documentados como `string`',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $block, $text);
+        }
+    }
+
+    /**
      * Las claves restringidas: sus 2 códigos en «Errores» y en «Seguridad», con la IP que vio la
      * API en getData()['ip']; las claves de prueba nunca son restringidas.
      */
@@ -582,6 +950,140 @@ final class ReadmeTest extends TestCase
         self::assertStringContainsString(
             'No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios',
             $security,
+        );
+    }
+
+    /**
+     * ACCOUNT_DESTINATION_NOT_ALLOWED: la marca de la cuenta (la pone Raya), con cualquier clave y
+     * rotarla no la cambia. En la fila del 403 de «Errores», justo después del de la clave, y en
+     * «Seguridad».
+     */
+    public function testTheAccountDestinationRuleIsInErrorsAndSecurity(): void
+    {
+        $readme = self::readme();
+        preg_match(
+            '/^\| `PermissionDeniedException` \| 403 \| .*$/mu',
+            self::section($readme, 'Errores'),
+            $rowMatch,
+        );
+        $cells = explode(' | ', $rowMatch[0] ?? '');
+        $codes = explode(', ', $cells[2] ?? '');
+        self::assertContains('`ACCOUNT_DESTINATION_NOT_ALLOWED`', $codes);
+        self::assertSame(
+            array_search('`API_KEY_DESTINATION_NOT_ALLOWED`', $codes, true) + 1,
+            array_search('`ACCOUNT_DESTINATION_NOT_ALLOWED`', $codes, true),
+        );
+        self::assertStringContainsString(
+            '`ACCOUNT_DESTINATION_NOT_ALLOWED`: tu cuenta solo puede transferir a cuentas del mismo'
+                . ' titular, con cualquier clave',
+            $cells[3] ?? '',
+        );
+        $security = self::section($readme, 'Seguridad');
+        self::assertStringContainsString(
+            "`getErrorCode() === 'ACCOUNT_DESTINATION_NOT_ALLOWED'`",
+            $security,
+        );
+        self::assertStringContainsString('rotarla no lo cambia', $security);
+    }
+
+    /**
+     * PAYOUTS_NOT_ACTIVATED en «Antes de empezar», en Payouts (antes de PAYOUT_ORIGIN_UNAVAILABLE:
+     * la API mira primero la activación) y en la fila del 403 de «Errores», sin porcentajes ni el
+     * banco.
+     */
+    public function testThePayoutsActivationIsInBeforeStartingPayoutsAndErrors(): void
+    {
+        $readme = self::readme();
+        preg_match(
+            '/^6\. \*\*Para enviar payouts a tus vendedores:\*\*.*$/mu',
+            self::section($readme, 'Antes de empezar'),
+            $itemMatch,
+        );
+        $item = $itemMatch[0] ?? '';
+        self::assertStringContainsString(self::PAYOUTS_ACTIVATION_LINK, $item);
+        self::assertStringContainsString(
+            'hasta que la aprobemos, crear un payout da `PAYOUTS_NOT_ACTIVATED`',
+            $item,
+        );
+        self::assertStringContainsString('`PAYOUT_ORIGIN_UNAVAILABLE`', $item);
+        $connect = self::section($readme, 'Raya Connect');
+        $notActivated = strpos($connect, '- **`PAYOUTS_NOT_ACTIVATED`** (403)');
+        $origin = strpos($connect, '- **`PAYOUT_ORIGIN_UNAVAILABLE`** (403)');
+        self::assertIsInt($notActivated);
+        self::assertIsInt($origin);
+        self::assertLessThan($origin, $notActivated);
+        preg_match('/^- \*\*`PAYOUTS_NOT_ACTIVATED`\*\* \(403\).*$/mu', $connect, $bulletMatch);
+        $bullet = $bulletMatch[0] ?? '';
+        foreach (
+            [
+                self::PAYOUTS_ACTIVATION_LINK,
+                "`getErrorCode() === 'PAYOUTS_NOT_ACTIVATED'`",
+                'no se descuenta nada',
+                '`retrieve` y `list` funcionan igual',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $bullet, $text);
+        }
+        // En «Errores», en la fila del 403: entre los códigos y en «Qué hacer».
+        preg_match(
+            '/^\| `PermissionDeniedException` \| 403 \| .*$/mu',
+            self::section($readme, 'Errores'),
+            $rowMatch,
+        );
+        $cells = explode(' | ', $rowMatch[0] ?? '');
+        self::assertContains('`PAYOUTS_NOT_ACTIVATED`', explode(', ', $cells[2] ?? ''));
+        self::assertStringContainsString(
+            '`PAYOUTS_NOT_ACTIVATED`: activá los payouts desde Negocios › Connect › Transferencias',
+            $cells[3] ?? '',
+        );
+        // Sin porcentajes ni el banco: la comisión y el origen no son parte de la activación.
+        foreach ([$item, $bullet] as $text) {
+            self::assertDoesNotMatchRegularExpression('/\d\s?%|banco/iu', $text);
+        }
+    }
+
+    /**
+     * TRANSFERS_NOT_ENABLED: crear transferencias viene deshabilitado en todas las cuentas y lo
+     * habilita Raya, a pedido por soporte@raya.cash (consultar y listar no cambia). En «Antes de
+     * empezar» y en la fila del 403 de «Errores», justo después de PAYOUTS_NOT_ACTIVATED, como en
+     * el catálogo.
+     */
+    public function testTheTransfersAccessIsInBeforeStartingAndErrors(): void
+    {
+        $readme = self::readme();
+        preg_match(
+            '/^\d+\. \*\*Para enviar transferencias desde tu saldo:\*\*.*$/mu',
+            self::section($readme, 'Antes de empezar'),
+            $itemMatch,
+        );
+        $item = $itemMatch[0] ?? '';
+        foreach (
+            [
+                'vienen deshabilitadas',
+                'escribinos a soporte@raya.cash para habilitarlas',
+                '`transfers->create` da `TRANSFERS_NOT_ENABLED`',
+                'Consultar y listar tus transferencias funciona igual.',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $item, $text);
+        }
+        // En «Errores», en la fila del 403: entre los códigos y en «Qué hacer».
+        preg_match(
+            '/^\| `PermissionDeniedException` \| 403 \| .*$/mu',
+            self::section($readme, 'Errores'),
+            $rowMatch,
+        );
+        $cells = explode(' | ', $rowMatch[0] ?? '');
+        $codes = explode(', ', $cells[2] ?? '');
+        self::assertContains('`TRANSFERS_NOT_ENABLED`', $codes);
+        self::assertSame(
+            array_search('`PAYOUTS_NOT_ACTIVATED`', $codes, true) + 1,
+            array_search('`TRANSFERS_NOT_ENABLED`', $codes, true),
+        );
+        self::assertStringContainsString(
+            '`TRANSFERS_NOT_ENABLED`: escribinos a soporte@raya.cash para habilitar las'
+                . ' transferencias por API en tu cuenta',
+            $cells[3] ?? '',
         );
     }
 
@@ -788,6 +1290,57 @@ final class ReadmeTest extends TestCase
         self::assertSame([], $problems);
     }
 
+    /**
+     * «Monto abierto», entre «Montos» e «Idempotencia»: el índice, desde qué versión, el pago sin
+     * amount, el webhook que decide con amount_received y lo que hace tropezar (0, la idempotencia,
+     * los links de pago y el sandbox).
+     */
+    public function testTheReadmeCoversOpenAmountPayments(): void
+    {
+        $readme = self::readme();
+        self::assertStringContainsString(
+            "- [Montos](#montos)\n- [Monto abierto](#monto-abierto)\n"
+                . "- [Idempotencia](#idempotencia)\n",
+            $readme,
+        );
+        $start = strpos($readme, "\n## Monto abierto\n");
+        self::assertNotFalse($start);
+        self::assertLessThan($start, (int) strpos($readme, "\n## Montos\n"));
+        self::assertGreaterThan($start, (int) strpos($readme, "\n## Idempotencia\n"));
+        $section = self::section($readme, 'Monto abierto');
+        foreach (
+            [
+                'existen desde la 1.6.0',
+                "`'amount' => null`",
+                '`amount_received`',
+                '`int|float|null`',
+                'https://raya.cash/pago/',
+                'Cuenta solo la primera transferencia',
+                "Nunca mandes `'amount' => 0`",
+                "`getErrorCode() === 'PARAMETER_INVALID'`",
+                "`getErrorCode() === 'IDEMPOTENCY_KEY_REUSED'`",
+                'links de pago de monto abierto',
+                "`getErrorCode() === 'PARAMETER_MISSING'`",
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section);
+        }
+        // El ejemplo crea el pago sin amount y el del webhook decide con amount_received.
+        preg_match_all('/^```php\n(.*?)^```$/ms', $section, $blocks);
+        self::assertCount(2, $blocks[1]);
+        self::assertStringContainsString(
+            "\$client->payments->create(\n    ['description' => 'Donación'",
+            $blocks[1][0],
+        );
+        self::assertStringNotContainsString("'amount'", $blocks[1][0]);
+        self::assertStringContainsString('$object->amount_received', $blocks[1][1]);
+        // El sandbox lo repite: simulateTransfer() necesita el amount de un pago de monto abierto.
+        self::assertStringContainsString(
+            'En un pago de [monto abierto](#monto-abierto), `amount` es obligatorio',
+            self::section($readme, 'Sandbox'),
+        );
+    }
+
     public function testTheTableOfContentsMatchesTheSections(): void
     {
         $readme = self::readme();
@@ -838,6 +1391,48 @@ final class ReadmeTest extends TestCase
         self::assertNotFalse($start, "El README no tiene la sección «{$title}».");
         $end = strpos($readme, "\n## ", $start + 1);
         return substr($readme, $start, $end === false ? null : $end - $start);
+    }
+
+    /**
+     * El bloque de las cuentas dedicadas de la 1.6.0 en el CHANGELOG: su párrafo («Cuentas
+     * dedicadas: …») y su lista, hasta la primera línea en blanco después de ella. Lo demás de la
+     * sección (lo de otras funciones) no es parte.
+     */
+    private static function changelogDedicatedAccounts(): string
+    {
+        $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
+        $start = strpos($changelog, "\nCuentas dedicadas: ");
+        self::assertIsInt($start, 'El CHANGELOG no tiene el bloque de las cuentas dedicadas.');
+        $list = strpos($changelog, "\n\n- ", $start);
+        self::assertIsInt($list);
+        $end = strpos($changelog, "\n\n", $list + 2);
+        return substr($changelog, $start, $end === false ? null : $end - $start);
+    }
+
+    /**
+     * Los textos de las cuentas dedicadas, por dónde están: su sección del README, su bloque de la
+     * 1.6.0 en el CHANGELOG, su ejemplo y sus archivos de src/.
+     *
+     * @return array<string, string>
+     */
+    private static function dedicatedAccountTexts(): array
+    {
+        $texts = [
+            'README.md › Cuentas dedicadas' => self::section(self::readme(), 'Cuentas dedicadas'),
+            'CHANGELOG.md › 1.6.0 › Cuentas dedicadas' => self::changelogDedicatedAccounts(),
+        ];
+        foreach (
+            [
+                'examples/cuentas-dedicadas.php',
+                'src/DedicatedAccount.php',
+                'src/DedicatedAccountTransfer.php',
+                'src/DedicatedAccountTransfer/Payer.php',
+                'src/Service/DedicatedAccountService.php',
+            ] as $file
+        ) {
+            $texts[$file] = (string) file_get_contents(dirname(__DIR__) . "/{$file}");
+        }
+        return $texts;
     }
 
     /**

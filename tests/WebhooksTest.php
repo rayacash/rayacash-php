@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace RayaCash\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use RayaCash\DedicatedAccount;
+use RayaCash\DedicatedAccountTransfer;
 use RayaCash\Event;
 use RayaCash\Event\Data;
 use RayaCash\Exception\SignatureVerificationException;
@@ -582,6 +584,101 @@ final class WebhooksTest extends TestCase
     }
 
     /**
+     * Los dedicated_account.*: la DedicatedAccount (created y closed, también el de una de un solo
+     * uso, con closed_by en single_use) o la DedicatedAccountTransfer (transfer_received y
+     * transfer_returned), cada una con su clase, y los 4 tipos con su constante, declarados justo
+     * después de los payment.* (el orden del catálogo de eventos de la API).
+     */
+    public function testConstructEventWithDedicatedAccountObjects(): void
+    {
+        $cases = [
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_CREATED, DedicatedAccount::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_TRANSFER_RECEIVED, DedicatedAccountTransfer::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_TRANSFER_RETURNED, DedicatedAccountTransfer::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_CLOSED, DedicatedAccount::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE, DedicatedAccount::class],
+        ];
+        foreach ($cases as [$values, $class]) {
+            $body = json_encode($values, JSON_THROW_ON_ERROR);
+            $event = Webhook::constructEvent(
+                $body,
+                WebhookSignature::generateHeader($body, self::SECRET),
+                self::SECRET,
+            );
+            self::assertSame([$values['id'], $values['type']], [$event->id, $event->type]);
+            self::assertSame($class, $event->data->object::class);
+            self::assertSame($values['data']['object'], $event->data->object->toArray());
+        }
+
+        // La devuelta: el motivo, y la cuenta de quien transfirió, adonde volvió la plata.
+        $body = json_encode(
+            Fixtures::EVENT_DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+            JSON_THROW_ON_ERROR,
+        );
+        $returned = Webhook::constructEvent(
+            $body,
+            WebhookSignature::generateHeader($body, self::SECRET),
+            self::SECRET,
+        )->data->object;
+        self::assertInstanceOf(DedicatedAccountTransfer::class, $returned);
+        self::assertSame(
+            [DedicatedAccountTransfer::RETURN_REASON_AMOUNT_MISMATCH, '0000123319112992888845'],
+            [$returned->return_reason, $returned->payer?->account],
+        );
+
+        // Con $client->constructEvent(), ligado al cliente: la cuenta del evento se cierra con su
+        // clave.
+        $body = json_encode(Fixtures::EVENT_DEDICATED_ACCOUNT_CREATED, JSON_THROW_ON_ERROR);
+        $event = $this->api->client(Fixtures::OTHER_KEY)->constructEvent(
+            $body,
+            WebhookSignature::generateHeader($body, self::SECRET),
+            self::SECRET,
+        );
+        $dedicatedAccount = $event->data->object;
+        self::assertInstanceOf(DedicatedAccount::class, $dedicatedAccount);
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        self::assertSame(DedicatedAccount::STATUS_CLOSED, $dedicatedAccount->close()->status);
+        self::assertSame(
+            'Bearer ' . Fixtures::OTHER_KEY,
+            $this->api->last()->header('authorization'),
+        );
+        self::assertSame(
+            '/v1/dedicated_accounts/' . Fixtures::DEDICATED_ACCOUNT_CVU . '/close',
+            $this->api->last()->path,
+        );
+
+        self::assertSame(
+            [
+                'dedicated_account.created',
+                'dedicated_account.transfer_received',
+                'dedicated_account.transfer_returned',
+                'dedicated_account.closed',
+            ],
+            [
+                Event::TYPE_DEDICATED_ACCOUNT_CREATED,
+                Event::TYPE_DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+                Event::TYPE_DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+                Event::TYPE_DEDICATED_ACCOUNT_CLOSED,
+            ],
+        );
+        $types = array_keys((new \ReflectionClass(Event::class))->getConstants());
+        $position = array_flip($types);
+        self::assertSame(
+            [
+                'TYPE_DEDICATED_ACCOUNT_CREATED',
+                'TYPE_DEDICATED_ACCOUNT_TRANSFER_RECEIVED',
+                'TYPE_DEDICATED_ACCOUNT_TRANSFER_RETURNED',
+                'TYPE_DEDICATED_ACCOUNT_CLOSED',
+            ],
+            array_slice($types, $position['TYPE_PAYMENT_REFUNDED'] + 1, 4),
+        );
+        self::assertSame(
+            'TYPE_CONNECT_ORDER_CREATED',
+            $types[$position['TYPE_DEDICATED_ACCOUNT_CLOSED'] + 1] ?? null,
+        );
+    }
+
+    /**
      * Los payment.* de un pago con merchant (desde la 1.5.0): el Payment trae su id en merchant.
      * No hay eventos merchant.*. Un evento de antes (o reenviado) no trae el campo: ??.
      */
@@ -612,6 +709,42 @@ final class WebhooksTest extends TestCase
         )->data->object;
         self::assertInstanceOf(Payment::class, $old);
         self::assertNull($old->merchant ?? null);
+    }
+
+    /**
+     * Los payment.* de un pago de monto abierto: payment.created sale sin transferencia (amount en
+     * null) y payment.succeeded, con lo que llegó (amount igual a amount_received).
+     */
+    public function testConstructEventWithAnOpenAmountPayment(): void
+    {
+        foreach (
+            [
+                [Event::TYPE_PAYMENT_CREATED, Fixtures::PAYMENT_OPEN_PENDING, null],
+                [Event::TYPE_PAYMENT_SUCCEEDED, Fixtures::PAYMENT_OPEN_SUCCEEDED, 2750.5],
+            ] as [$type, $object, $amount]
+        ) {
+            $body = json_encode(
+                [
+                    'id' => 'evt_2hT6vN9qK4xB7mR1cW5zL8pJ',
+                    'object' => 'event',
+                    'type' => $type,
+                    'api_version' => '2026-10-23',
+                    'created_at' => '2026-10-24T14:12:09Z',
+                    'livemode' => true,
+                    'data' => ['object' => $object],
+                ],
+                JSON_THROW_ON_ERROR,
+            );
+            $event = Webhook::constructEvent(
+                $body,
+                WebhookSignature::generateHeader($body, self::SECRET),
+                self::SECRET,
+            );
+            $payment = $event->data->object;
+            self::assertInstanceOf(Payment::class, $payment);
+            self::assertSame([$amount, $amount], [$payment->amount, $payment->amount_received]);
+            self::assertSame($object, $payment->toArray());
+        }
     }
 
     public function testConstructEventTestAndUnknownTypes(): void

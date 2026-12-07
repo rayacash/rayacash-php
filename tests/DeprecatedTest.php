@@ -128,7 +128,8 @@ final class DeprecatedTest extends TestCase
         // Lo nuevo de src/ (sin Internal\) son las clases de Raya Connect (las que reemplazan a
         // los nombres viejos y las de los payouts, que son nuevas, sin alias), las de Identidad,
         // los dos servicios de los test helpers del sandbox (1.2.0), las de Raya PSP (1.3.0), las
-        // del Facturador (1.4.0) y las de los merchants (1.5.0), nada más.
+        // del Facturador (1.4.0), las de los merchants (1.5.0) y las de las cuentas dedicadas
+        // (1.6.0), nada más.
         $new = array_values(array_diff(self::publicClassesInSrc(), self::PUBLIC_1_1_0));
         $expected = [
             ...array_values(self::ALIASES),
@@ -170,6 +171,10 @@ final class DeprecatedTest extends TestCase
             'RayaCash\Service\InvoiceService',
             'RayaCash\Merchant',
             'RayaCash\Service\MerchantService',
+            'RayaCash\DedicatedAccount',
+            'RayaCash\DedicatedAccountTransfer',
+            'RayaCash\DedicatedAccountTransfer\Payer',
+            'RayaCash\Service\DedicatedAccountService',
         ];
         sort($expected);
         self::assertSame($expected, $new);

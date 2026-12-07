@@ -689,6 +689,28 @@ final class RequestsTest extends TestCase
             Fixtures::MERCHANT_ACTIVE,
             'un pago',
         ];
+        yield 'dedicatedAccounts->create' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+                ['amount' => 45000],
+            ),
+            Fixtures::PAYMENT_PENDING,
+            'una cuenta dedicada',
+        ];
+        // Una transferencia a la cuenta (la de los eventos) no es la cuenta.
+        yield 'dedicatedAccounts->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->retrieve(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+            ),
+            Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+            'una cuenta dedicada',
+        ];
+        yield 'dedicatedAccounts->close' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->close(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+            ),
+            Fixtures::MERCHANT_INACTIVE,
+            'una cuenta dedicada',
+        ];
     }
 
     /**
