@@ -54,20 +54,28 @@ class PaymentService
      * ConflictException con getErrorCode() === 'MERCHANT_STATUS_CONFLICT'. Antes de mandar nada
      * falla un merchant que no es un string (por ejemplo, el Merchant entero en vez de su id).
      *
+     * Sin amount (o con amount en null), el pago es de monto abierto: quien paga transfiere el
+     * monto que quiera, la primera transferencia lo deja succeeded (nunca falla por monto) y lo
+     * que llegó es su monto. Hasta entonces `$payment->amount` es null; después, es igual a
+     * amount_received. Como cualquier monto lo paga, mirá amount_received antes de entregar. Para
+     * pedirlo, nunca mandes 'amount' => 0: da InvalidRequestException con getErrorCode() ===
+     * 'PARAMETER_INVALID'.
+     *
      * La idempotency_key es opcional pero recomendada: guardala con el pedido y reusala si
      * reintentás. Si no la pasás, generamos una que protege los reintentos de esta llamada.
      *
      * @param array{
-     *     amount: int|float|string|\Stringable,
+     *     amount?: int|float|string|\Stringable|null,
      *     description?: string|null,
      *     external_reference?: string|null,
      *     return_url?: string|null,
      *     metadata?: array<string, string>|\stdClass|null,
      *     merchant?: string|null,
-     * } $params amount en pesos, hasta 2 decimales, entre 0.01 y 99999999.99; description, hasta
-     *     255 caracteres; external_reference, tu identificador (el número de pedido); return_url,
-     *     a dónde vuelve quien paga desde checkout_url; metadata, hasta 20 pares de texto;
-     *     merchant, el id del merchant en cuyo nombre cobrás (mch_…), active.
+     * } $params amount en pesos, hasta 2 decimales, entre 0.01 y 99999999.99 (sin él, o en null,
+     *     monto abierto); description, hasta 255 caracteres; external_reference, tu identificador
+     *     (el número de pedido); return_url, a dónde vuelve quien paga desde checkout_url;
+     *     metadata, hasta 20 pares de texto; merchant, el id del merchant en cuyo nombre cobrás
+     *     (mch_…), active.
      * @param array{
      *     idempotency_key?: string|null,
      *     api_key?: string|null,
@@ -93,8 +101,14 @@ class PaymentService
                 . get_debug_type($merchant) . '.',
             );
         }
+        // Sin amount (o en null), un pago de monto abierto: amount no viaja y el body puede quedar
+        // en {}, que la API toma igual que {"amount": null}. El null se resuelve acá y no en
+        // Encoding::canonicalAmount(), que lo sigue rechazando: la comparten transferencias,
+        // payouts, facturas y Raya PSP, donde el monto es obligatorio. Un 0 viaja tal cual (no es
+        // monto abierto) y lo rechaza la API.
+        $amount = $values['amount'] ?? null;
         $body = [
-            'amount' => Encoding::canonicalAmount($values['amount'] ?? null),
+            'amount' => $amount === null ? null : Encoding::canonicalAmount($amount),
             'description' => $values['description'] ?? null,
             'external_reference' => $values['external_reference'] ?? null,
             'return_url' => $values['return_url'] ?? null,

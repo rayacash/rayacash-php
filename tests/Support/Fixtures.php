@@ -118,6 +118,36 @@ final class Fixtures
         'refunded_at' => '2026-10-24T15:30:00Z',
     ];
 
+    // Un pago de monto abierto (creado sin amount): las mismas claves, en el mismo orden, con
+    // amount en null mientras no llega la transferencia y checkout_url en /pago/<id>, la página
+    // sin monto.
+    public const OPEN_PAYMENT_ID = '8f3b2c71-5d4e-4a96-b0c8-2e7f1a9d6c53';
+
+    public const PAYMENT_OPEN_PENDING = [
+        ...self::PAYMENT_PENDING,
+        'id' => self::OPEN_PAYMENT_ID,
+        'amount' => null,
+        'description' => 'Donación',
+        'external_reference' => 'donacion-731',
+        'checkout_url' => 'https://raya.cash/pago/' . self::OPEN_PAYMENT_ID,
+        'return_url' => null,
+        'metadata' => [],
+    ];
+
+    // Pagado: la primera transferencia es su monto, así que amount es igual a amount_received.
+    public const PAYMENT_OPEN_SUCCEEDED = [
+        ...self::PAYMENT_OPEN_PENDING,
+        'status' => 'succeeded',
+        'amount' => 2750.5,
+        'amount_received' => 2750.5,
+        'payer' => [
+            'name' => 'María Ejemplo',
+            'tax_id' => '27123456781',
+            'account' => '0000123300602983525937',
+        ],
+        'paid_at' => '2026-10-24T14:12:09Z',
+    ];
+
     public const EVENT_PAYMENT_SUCCEEDED = [
         'id' => 'evt_4mQ8sT2vX7bN1kR5wZ9cH3jL',
         'object' => 'event',
@@ -1108,6 +1138,24 @@ final class Fixtures
         'amount_received' => 4000,
     ];
 
+    // Un pago de prueba de monto abierto (creado sin amount): checkout_url sigue en
+    // /sandbox/pay/<id> (el sandbox gana). Se simula con un amount, que queda como amount y
+    // amount_received.
+    public const SANDBOX_PAYMENT_OPEN_PENDING = [
+        ...self::SANDBOX_PAYMENT_PENDING,
+        'amount' => null,
+        'description' => 'Donación',
+    ];
+
+    public const SANDBOX_PAYMENT_OPEN_SUCCEEDED = [
+        ...self::SANDBOX_PAYMENT_OPEN_PENDING,
+        'status' => 'succeeded',
+        'amount' => 1500.5,
+        'amount_received' => 1500.5,
+        'payer' => self::SANDBOX_PAYER,
+        'paid_at' => '2026-11-11T14:43:02Z',
+    ];
+
     // Un pago de Raya Connect de una app del sandbox, a nombre de un usuario de prueba, simulado
     // con la clave secreta de prueba de la cuenta dueña de la app: el connect.order de siempre,
     // con el CVU de prueba del usuario de prueba: a él le quedan 1490 y a la app, 10.
@@ -1185,6 +1233,170 @@ final class Fixtures
         'paid_at' => null,
         'refunded_at' => null,
         'created_at' => '2026-11-11T14:42:34Z',
+    ];
+
+    // --- Cuentas dedicadas (api.md › Cuentas dedicadas) -------------------------------------
+
+    // Copias literales de los ejemplos de raya.cash/api/dedicated-accounts: el CVU de
+    // demoCvu('api-reference-cuenta-dedicada') de raya-web (con los verificadores alterados), el
+    // alias con guion bajo (un alias real no lo admite: el del ejemplo no puede existir) y quien
+    // transfiere, Juan Ejemplo, con el CUIL y la cuenta de los ejemplos (tampoco valen). Las
+    // claves, en el orden de la API. No hay id: la cuenta la identifica su cvu.
+    public const DEDICATED_ACCOUNT_CVU = '0000123360268641645335';
+
+    public const DEDICATED_ACCOUNT = [
+        'cvu' => self::DEDICATED_ACCOUNT_CVU,
+        'object' => 'dedicated_account',
+        'alias' => 'cliente_ejemplo_8812',
+        'holder_name' => 'COMERCIO EJEMPLO',
+        'status' => 'active',
+        'amount' => 45000,
+        'single_use' => false,
+        'currency' => 'ARS',
+        'description' => 'Cuenta del cliente 8812',
+        'external_reference' => 'cliente-8812',
+        'metadata' => ['cliente_id' => '8812'],
+        'created_at' => '2026-10-24T13:05:12Z',
+        'closed_at' => null,
+        'closed_by' => null,
+    ];
+
+    // La misma, cerrada por vos (close): las transferencias que lleguen se devuelven.
+    public const DEDICATED_ACCOUNT_CLOSED = [
+        ...self::DEDICATED_ACCOUNT,
+        'status' => 'closed',
+        'closed_at' => '2026-10-24T18:40:00Z',
+        'closed_by' => 'account',
+    ];
+
+    // Una creada sin parámetros (el body {}): acepta cualquier monto, y sin alias (no pediste uno
+    // y no lo pudimos registrar), sin textos y con la metadata vacía.
+    public const DEDICATED_ACCOUNT_ANY_AMOUNT = [
+        ...self::DEDICATED_ACCOUNT,
+        'alias' => null,
+        'amount' => null,
+        'description' => null,
+        'external_reference' => null,
+        'metadata' => [],
+    ];
+
+    // Una de un solo uso (single_use), ya usada: el otro ejemplo de la referencia, con el CVU de
+    // demoCvu('api-reference-cuenta-dedicada-2'). Con la primera transferencia que aceptamos la
+    // cerramos, en ese mismo momento (closed_at), con closed_by en single_use.
+    public const DEDICATED_ACCOUNT_SINGLE_USE_CVU = '0000123340523348525682';
+
+    public const DEDICATED_ACCOUNT_SINGLE_USE = [
+        'cvu' => self::DEDICATED_ACCOUNT_SINGLE_USE_CVU,
+        'object' => 'dedicated_account',
+        'alias' => 'cliente_ejemplo_9031',
+        'holder_name' => 'COMERCIO EJEMPLO',
+        'status' => 'closed',
+        'amount' => 45000,
+        'single_use' => true,
+        'currency' => 'ARS',
+        'description' => 'Pago único del cliente 9031',
+        'external_reference' => 'cliente-9031',
+        'metadata' => ['cliente_id' => '9031'],
+        'created_at' => '2026-10-24T13:10:44Z',
+        'closed_at' => '2026-10-24T16:45:09Z',
+        'closed_by' => 'single_use',
+    ];
+
+    // Las transferencias, solo en los webhooks: una aceptada (se sumó a tu saldo) y una devuelta a
+    // quien la hizo, por otro monto que el de la cuenta.
+    public const DEDICATED_ACCOUNT_TRANSFER_RECEIVED = [
+        'id' => 'dat_7Qm2Xv9Kp4Rt8Wz1Lc6Nb3Hd',
+        'object' => 'dedicated_account.transfer',
+        'dedicated_account' => self::DEDICATED_ACCOUNT_CVU,
+        'status' => 'received',
+        'amount' => 45000,
+        'currency' => 'ARS',
+        'payer' => [
+            'name' => 'Juan Ejemplo',
+            'tax_id' => '20123456785',
+            'account' => '0000123319112992888845',
+        ],
+        'reference' => 'K3P8Q1T6W9Z2B5D7F4H0JM',
+        'external_reference' => 'cliente-8812',
+        'metadata' => ['cliente_id' => '8812'],
+        'return_reason' => null,
+        'created_at' => '2026-10-24T14:20:31Z',
+        'returned_at' => null,
+    ];
+
+    public const DEDICATED_ACCOUNT_TRANSFER_RETURNED = [
+        'id' => 'dat_2Fj8Tn5Yq1Ws7Kd4Mx9Pb6Rg',
+        'object' => 'dedicated_account.transfer',
+        'dedicated_account' => self::DEDICATED_ACCOUNT_CVU,
+        'status' => 'returned',
+        'amount' => 40000,
+        'currency' => 'ARS',
+        'payer' => [
+            'name' => 'Juan Ejemplo',
+            'tax_id' => '20123456785',
+            'account' => '0000123319112992888845',
+        ],
+        'reference' => 'M6R1V8X3Z5C2E9G4J7L0NP',
+        'external_reference' => 'cliente-8812',
+        'metadata' => ['cliente_id' => '8812'],
+        'return_reason' => 'amount_mismatch',
+        'created_at' => '2026-10-24T15:02:47Z',
+        'returned_at' => '2026-10-24T15:04:12Z',
+    ];
+
+    // Los 4 eventos de una cuenta dedicada, de una cuenta real (livemode en true): la cuenta en
+    // created y closed, y la transferencia en transfer_received y transfer_returned.
+    public const EVENT_DEDICATED_ACCOUNT_CREATED = [
+        'id' => 'evt_6Tq1Wv8Kc3Nz5Rb9Ld2Hm7Px',
+        'object' => 'event',
+        'type' => 'dedicated_account.created',
+        'api_version' => '2026-10-23',
+        'created_at' => '2026-10-24T13:05:12Z',
+        'livemode' => true,
+        'data' => ['object' => self::DEDICATED_ACCOUNT],
+    ];
+
+    public const EVENT_DEDICATED_ACCOUNT_TRANSFER_RECEIVED = [
+        'id' => 'evt_3Lw9Pz5Hd1Qk7Xr4Vn8Bt2Mc',
+        'object' => 'event',
+        'type' => 'dedicated_account.transfer_received',
+        'api_version' => '2026-10-23',
+        'created_at' => '2026-10-24T14:20:31Z',
+        'livemode' => true,
+        'data' => ['object' => self::DEDICATED_ACCOUNT_TRANSFER_RECEIVED],
+    ];
+
+    public const EVENT_DEDICATED_ACCOUNT_TRANSFER_RETURNED = [
+        'id' => 'evt_8Bm4Rk2Wx6Tf9Hq1Zc5Ld3Nv',
+        'object' => 'event',
+        'type' => 'dedicated_account.transfer_returned',
+        'api_version' => '2026-10-23',
+        'created_at' => '2026-10-24T15:04:12Z',
+        'livemode' => true,
+        'data' => ['object' => self::DEDICATED_ACCOUNT_TRANSFER_RETURNED],
+    ];
+
+    public const EVENT_DEDICATED_ACCOUNT_CLOSED = [
+        'id' => 'evt_1Vd7Hs3Qp9Mz5Kc2Wx8Rn4Tb',
+        'object' => 'event',
+        'type' => 'dedicated_account.closed',
+        'api_version' => '2026-10-23',
+        'created_at' => '2026-10-24T18:40:00Z',
+        'livemode' => true,
+        'data' => ['object' => self::DEDICATED_ACCOUNT_CLOSED],
+    ];
+
+    // La de un solo uso, cerrada por la transferencia que aceptamos: el mismo
+    // dedicated_account.closed, con closed_by en single_use (su transfer_received puede llegar
+    // antes o después).
+    public const EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE = [
+        'id' => 'evt_5Hn2Kq8Wd4Tz1Rc7Lm9Bx3Vp',
+        'object' => 'event',
+        'type' => 'dedicated_account.closed',
+        'api_version' => '2026-10-23',
+        'created_at' => '2026-10-24T16:45:09Z',
+        'livemode' => true,
+        'data' => ['object' => self::DEDICATED_ACCOUNT_SINGLE_USE],
     ];
 
     private function __construct() {}

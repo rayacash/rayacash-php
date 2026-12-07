@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
 use RayaCash\Exception\ApiConnectionException;
 use RayaCash\Exception\ApiException;
 use RayaCash\Exception\AuthenticationException;
@@ -39,7 +40,7 @@ use RayaCash\Transfer;
 use RayaCash\User;
 use RayaCash\Util\Uuid;
 
-/** Los 42 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
+/** Los 45 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
 final class EndpointsTest extends TestCase
 {
     private const IDEMPOTENCY_KEY = '9b2f6c4e-1d3a-4e8b-a5c7-0f9e8d7c6b5a';
@@ -395,6 +396,139 @@ final class EndpointsTest extends TestCase
         self::assertSame('{"amount":1,"metadata":{}}', $this->api->last()->body);
         $client->payments->create(['amount' => 1, 'metadata' => (object) ['a' => 'b']]);
         self::assertSame('{"amount":1,"metadata":{"a":"b"}}', $this->api->last()->body);
+    }
+
+    /**
+     * Sin amount (o en null), un pago de monto abierto: amount no viaja y el body queda en {}
+     * (nunca sin body), que la API toma igual que {"amount": null}, también para la
+     * idempotencia. El pago trae amount en null mientras está pending.
+     */
+    public function testPaymentCreateWithoutAnAmountIsAnOpenAmountPayment(): void
+    {
+        $client = $this->api->client();
+        $this->api->add(201, Fixtures::PAYMENT_OPEN_PENDING);
+        $payment = $client->payments->create([], ['idempotency_key' => 'donacion-731-pago']);
+        $request = $this->api->last();
+        self::assertSame(['POST', '/v1/payments'], [$request->method, $request->path]);
+        self::assertSame('{}', $request->body);
+        self::assertSame('application/json', $request->header('content-type'));
+        self::assertSame('donacion-731-pago', $request->header('idempotency-key'));
+        foreach ([['amount' => null], ['amount' => null, 'merchant' => null]] as $params) {
+            $this->api->add(201, Fixtures::PAYMENT_OPEN_PENDING);
+            $client->payments->create($params);
+            self::assertSame('{}', $this->api->last()->body);
+            self::assertMatchesRegularExpression(
+                self::UUID_V4,
+                $this->api->last()->header('idempotency-key') ?? '',
+            );
+        }
+        $this->api->add(201, Fixtures::PAYMENT_OPEN_PENDING);
+        $client->payments->create([
+            'amount' => null,
+            'description' => 'Donación',
+            'external_reference' => 'donacion-731',
+        ]);
+        self::assertSame(
+            '{"description":"Donaci\u00f3n","external_reference":"donacion-731"}',
+            $this->api->last()->body,
+        );
+        // El pago: amount en null mientras está pending y la página de pago de monto abierto.
+        self::assertSame(Payment::class, $payment::class);
+        self::assertSame(Payment::STATUS_PENDING, $payment->status);
+        self::assertNull($payment->amount);
+        self::assertNull($payment->amount_received);
+        self::assertSame(
+            'https://raya.cash/pago/' . Fixtures::OPEN_PAYMENT_ID,
+            $payment->checkout_url,
+        );
+        self::assertSame(Fixtures::PAYMENT_OPEN_PENDING, $payment->toArray());
+        self::assertCount(4, $this->api->requests);
+    }
+
+    /** 0 no es monto abierto: viaja tal cual y responde la API (los 4xx no se reintentan). */
+    public function testPaymentCreateWithAmountZeroIsSentAndTheApiRejectsIt(): void
+    {
+        $this->api->addError(
+            400,
+            'PARAMETER_INVALID',
+            'amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).',
+            ['field' => 'amount'],
+        );
+        $client = $this->api->client();
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $client->payments->create(['amount' => 0]),
+            errorCode: 'PARAMETER_INVALID',
+        );
+        self::assertSame('amount', $error->getParam());
+        self::assertSame('{"amount":0}', $this->api->last()->body);
+        self::assertCount(1, $this->api->requests);
+    }
+
+    /**
+     * El amount de un pago, si viene, se valida como siempre. El null se resuelve en
+     * payments->create(): Encoding::canonicalAmount() (la comparten las transferencias, los
+     * payouts, las facturas y Raya PSP) lo sigue rechazando, sin mandar nada.
+     */
+    public function testPaymentCreateValidatesTheAmountItGetsAndTheOtherAmountsStayRequired(): void
+    {
+        $client = $this->api->client();
+        foreach ([true, '1500,50', NAN, []] as $amount) {
+            $error = self::thrown(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                static fn() => $client->payments->create(['amount' => $amount]),
+            );
+            self::assertTrue(
+                $error instanceof \TypeError || $error instanceof \ValueError,
+                $error::class,
+            );
+            self::assertStringStartsWith('amount ', $error->getMessage());
+        }
+        $key = ['idempotency_key' => 'k'];
+        $calls = [
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $client->transfers->create(['destination' => 'alias.prueba'], $key),
+            static fn() => $client->transfers->create(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['amount' => null, 'destination' => 'alias.prueba'],
+                $key,
+            ),
+            static fn() => $client->connect->payouts->create(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['amount' => null, 'destination' => 'ana.ejemplo'],
+                $key,
+            ),
+            static fn() => $client->invoices->create(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['dni' => '12345678', 'amount' => null],
+                $key,
+            ),
+            static fn() => $client->psp->transfers->create(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                [
+                    'customer' => Fixtures::PSP_CUSTOMER_ID,
+                    'amount' => null,
+                    'destination' => 'alias.prueba',
+                ],
+                $key,
+            ),
+        ];
+        foreach ($calls as $call) {
+            self::assertThrows(\TypeError::class, $call, 'amount tiene que ser un número en pesos');
+        }
+        self::assertSame([], $this->api->requests);
+    }
+
+    /** Pagado, la primera transferencia es su monto: amount es igual a amount_received. */
+    public function testAnOpenAmountPaymentOncePaidHasTheReceivedAmount(): void
+    {
+        $this->api->add(200, Fixtures::PAYMENT_OPEN_SUCCEEDED);
+        $payment = $this->api->client()->payments->retrieve(Fixtures::OPEN_PAYMENT_ID);
+        self::assertSame(Payment::class, $payment::class);
+        self::assertSame(Payment::STATUS_SUCCEEDED, $payment->status);
+        self::assertSame([2750.5, 2750.5], [$payment->amount, $payment->amount_received]);
+        self::assertNull($payment->failure_code);
+        self::assertSame(Fixtures::PAYMENT_OPEN_SUCCEEDED, $payment->toArray());
     }
 
     /**
@@ -1104,6 +1238,39 @@ final class EndpointsTest extends TestCase
         self::assertSame(403, $error->getCode());
         self::assertNull($error->getData());
         self::assertSame('k', $this->api->last()->header('idempotency-key'));
+        self::assertCount(1, $this->api->requests); // un 403 no se reintenta
+    }
+
+    /**
+     * La cuenta sin los payouts activados (no los pidió o no aprobamos su solicitud): 403 sin
+     * descontar nada, con el código de la activación.
+     */
+    public function testConnectPayoutCreateWithoutPayoutsActivated(): void
+    {
+        $message = 'Los payouts todavía no están activados para tu cuenta. Activalos o mirá el '
+            . 'estado de tu solicitud en Negocios › Connect › Transferencias.';
+        $this->api->addError(403, 'PAYOUTS_NOT_ACTIVATED', $message);
+        $payouts = $this->api->client()->connect->payouts;
+        $error = self::assertThrows(
+            PermissionDeniedException::class,
+            static fn() => $payouts->create(
+                ['amount' => 60000, 'destination' => 'ana.ejemplo'],
+                ['idempotency_key' => 'k'],
+            ),
+            $message,
+            'PAYOUTS_NOT_ACTIVATED',
+        );
+        self::assertSame(403, $error->getCode());
+        self::assertSame($message, $error->getMessage());
+        self::assertNull($error->getData());
+        self::assertNull($error->getRetryAfter());
+        self::assertSame('k', $error->getIdempotencyKey());
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/connect/payouts'],
+            [$request->method, $request->url],
+        );
+        self::assertSame('k', $request->header('idempotency-key'));
         self::assertCount(1, $this->api->requests); // un 403 no se reintenta
     }
 
@@ -4332,6 +4499,726 @@ final class EndpointsTest extends TestCase
         self::assertCount(2, $this->api->requests);
     }
 
+    // --- Cuentas dedicadas: un CVU fijo por cliente, con la clave secreta ---------------------
+
+    /**
+     * POST /v1/dedicated_accounts: el body en el orden de la API (publicapi/dedicated_params.py:
+     * alias, amount, single_use, description, external_reference y metadata), no en el de tu
+     * array, con una Idempotency-Key por llamada. Vuelve 201 con la cuenta active, su cvu y su
+     * alias.
+     */
+    public function testDedicatedAccountCreate(): void
+    {
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $dedicatedAccount = $this->api->client()->dedicatedAccounts->create([
+            'metadata' => ['cliente_id' => '8812'],
+            'external_reference' => 'cliente-8812',
+            'description' => 'Cuenta del cliente 8812',
+            'amount' => 45000,
+        ]);
+        self::assertSame(DedicatedAccount::class, $dedicatedAccount::class);
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT, $dedicatedAccount->toArray());
+        self::assertSame(
+            [Fixtures::DEDICATED_ACCOUNT_CVU, 'cliente_ejemplo_8812', 'active', 45000],
+            [
+                $dedicatedAccount->cvu,
+                $dedicatedAccount->alias,
+                $dedicatedAccount->status,
+                $dedicatedAccount->amount,
+            ],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/dedicated_accounts'],
+            [$request->method, $request->url],
+        );
+        self::assertSame(
+            '{"amount":45000,"description":"Cuenta del cliente 8812","external_reference":'
+                . '"cliente-8812","metadata":{"cliente_id":"8812"}}',
+            $request->body,
+        );
+        self::assertSame('application/json', $request->header('content-type'));
+        // Con tu clave secreta, y sin clave propia, un UUID v4 para esta llamada.
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        $key = $request->header('idempotency-key') ?? '';
+        self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        $response = $dedicatedAccount->getLastResponse();
+        self::assertNotNull($response);
+        self::assertSame([$key, 201], [$response->idempotencyKey, $response->httpStatus]);
+
+        // Con un alias y con tu clave (la del ejemplo de la referencia): primero el alias, y la
+        // misma clave en el header y en la respuesta.
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $dedicatedAccount = $this->api->client()->dedicatedAccounts->create(
+            ['external_reference' => 'cliente-8812', 'alias' => 'socio.8812'],
+            ['idempotency_key' => '6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64'],
+        );
+        self::assertSame(
+            '{"alias":"socio.8812","external_reference":"cliente-8812"}',
+            $this->api->last()->body,
+        );
+        self::assertSame(
+            '6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64',
+            $this->api->last()->header('idempotency-key'),
+        );
+        self::assertSame(
+            '6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64',
+            $dedicatedAccount->getLastResponse()?->idempotencyKey,
+        );
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * Todos los parámetros son opcionales: sin ninguno (o con todos en null) el body es {} y la
+     * cuenta acepta cualquier monto. Un null no viaja, y la metadata va siempre como objeto JSON
+     * (también vacía, o con claves "0", "1"… como stdClass).
+     */
+    public function testDedicatedAccountCreateSendsOnlyWhatYouPass(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        $dedicatedAccount = $accounts->create();
+        self::assertSame('{}', $this->api->last()->body);
+        self::assertSame('application/json', $this->api->last()->header('content-type'));
+        self::assertMatchesRegularExpression(
+            self::UUID_V4,
+            $this->api->last()->header('idempotency-key') ?? '',
+        );
+        self::assertSame(
+            [null, null, null, null, []],
+            [
+                $dedicatedAccount->alias,
+                $dedicatedAccount->amount,
+                $dedicatedAccount->description,
+                $dedicatedAccount->external_reference,
+                $dedicatedAccount->metadata,
+            ],
+        );
+
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        $accounts->create([
+            'alias' => null,
+            'amount' => null,
+            'single_use' => null,
+            'description' => null,
+            'external_reference' => null,
+            'metadata' => null,
+        ]);
+        self::assertSame('{}', $this->api->last()->body);
+
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        $accounts->create(['description' => 'Cuenta del cliente 8812', 'metadata' => []]);
+        self::assertSame(
+            '{"description":"Cuenta del cliente 8812","metadata":{}}',
+            $this->api->last()->body,
+        );
+
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        $accounts->create(['metadata' => (object) ['sku-1', 'sku-2']]);
+        self::assertSame('{"metadata":{"0":"sku-1","1":"sku-2"}}', $this->api->last()->body);
+
+        // Un 0 viaja tal cual: no es «cualquier monto» (eso es sin amount) y lo rechaza la API.
+        $this->api->addError(
+            400,
+            'PARAMETER_INVALID',
+            'amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).',
+            ['field' => 'amount'],
+        );
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $accounts->create(['amount' => 0]),
+            errorCode: 'PARAMETER_INVALID',
+        );
+        self::assertSame('amount', $error->getParam());
+        self::assertSame('{"amount":0}', $this->api->last()->body);
+        self::assertCount(5, $this->api->requests);
+    }
+
+    /**
+     * single_use, para una cuenta de un solo uso: viaja entre amount y description (el orden de la
+     * API, aunque llegue en otro) y solo si lo pasás. true y false viajan tal cual (false, para la
+     * API, es como no mandarlo) y un null no viaja. La cuenta vuelve active, con single_use en
+     * true: la cerramos con la primera transferencia que aceptamos.
+     */
+    public function testDedicatedAccountCreateSingleUse(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        // La del ejemplo de la referencia, recién creada: todavía no la usaron.
+        $created = [
+            ...Fixtures::DEDICATED_ACCOUNT_SINGLE_USE,
+            'status' => 'active',
+            'closed_at' => null,
+            'closed_by' => null,
+        ];
+        $this->api->add(201, $created);
+        $dedicatedAccount = $accounts->create([
+            'metadata' => ['cliente_id' => '9031'],
+            'external_reference' => 'cliente-9031',
+            'description' => 'Pago único del cliente 9031',
+            'single_use' => true,
+            'amount' => 45000,
+            'alias' => 'socio.9031',
+        ]);
+        // El body en ASCII (la ú viaja escapada): el comienzo, crudo, y el resto, decodificado.
+        self::assertStringStartsWith(
+            '{"alias":"socio.9031","amount":45000,"single_use":true,"description":"Pago ',
+            $this->api->last()->body ?? '',
+        );
+        self::assertSame(
+            [
+                'alias' => 'socio.9031',
+                'amount' => 45000,
+                'single_use' => true,
+                'description' => 'Pago único del cliente 9031',
+                'external_reference' => 'cliente-9031',
+                'metadata' => ['cliente_id' => '9031'],
+            ],
+            $this->api->lastJson(),
+        );
+        self::assertSame(DedicatedAccount::class, $dedicatedAccount::class);
+        self::assertSame($created, $dedicatedAccount->toArray());
+        self::assertSame(
+            [true, DedicatedAccount::STATUS_ACTIVE, null, null],
+            [
+                $dedicatedAccount->single_use,
+                $dedicatedAccount->status,
+                $dedicatedAccount->closed_at,
+                $dedicatedAccount->closed_by,
+            ],
+        );
+
+        // true y false viajan como booleanos JSON, en su lugar del body.
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $accounts->create([
+            'description' => 'Cuenta del cliente 8812',
+            'single_use' => false,
+            'amount' => 45000,
+        ]);
+        self::assertSame(
+            '{"amount":45000,"single_use":false,"description":"Cuenta del cliente 8812"}',
+            $this->api->last()->body,
+        );
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        $accounts->create(['single_use' => false]);
+        self::assertSame('{"single_use":false}', $this->api->last()->body);
+        $this->api->add(201, $created);
+        $accounts->create(['single_use' => true]);
+        self::assertSame('{"single_use":true}', $this->api->last()->body);
+
+        // Un null no viaja: es como no pasarlo (sin nada más, el body es {}).
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        $accounts->create(['single_use' => null]);
+        self::assertSame('{}', $this->api->last()->body);
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $accounts->create(['amount' => 45000, 'single_use' => null]);
+        self::assertSame('{"amount":45000}', $this->api->last()->body);
+        self::assertCount(6, $this->api->requests);
+    }
+
+    #[DataProvider('amountForms')]
+    public function testDedicatedAccountAmountForms(
+        int|float|string|\Stringable $amount,
+        string $expected,
+    ): void {
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $this->api->client()->dedicatedAccounts->create(['amount' => $amount]);
+        self::assertSame('{"amount":' . $expected . '}', $this->api->last()->body);
+    }
+
+    /**
+     * Lo que nunca puede andar falla antes de mandar nada: los parámetros en una lista, uno que no
+     * es de la API (con «¿quisiste decir…?» en camelCase), una opción entre los parámetros, una
+     * metadata que no es un objeto y un amount que no es un número.
+     */
+    public function testDedicatedAccountCreateRejectsWhatCannotWork(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        // Una lista: PHPStan la deja pasar (todos los parámetros son opcionales), el SDK no.
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $accounts->create(['cliente.8812', 45000]),
+            'dedicatedAccounts->create recibe un array con los nombres de los parámetros, como '
+                . "['amount' => 45000, 'external_reference' => 'cliente-8812'], no una lista.",
+        );
+        // El cvu, el status y el titular los pone la API: no se mandan.
+        foreach (['cvu', 'status', 'holder_name'] as $name) {
+            self::assertThrows(
+                \TypeError::class,
+                static fn() => $accounts->create([$name => 'x']),
+                "dedicatedAccounts->create no acepta \"{$name}\": los parámetros son alias, "
+                    . 'amount, single_use, description, external_reference y metadata.',
+            );
+        }
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $accounts->create(['externalReference' => 'cliente-8812']),
+            'no acepta "externalReference" (¿quisiste decir external_reference?)',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $accounts->create(['singleUse' => true]),
+            'no acepta "singleUse" (¿quisiste decir single_use?)',
+        );
+        foreach (['idempotency_key', 'idempotencyKey', 'api_key'] as $name) {
+            self::assertThrows(
+                \TypeError::class,
+                static fn() => $accounts->create(['amount' => 45000, $name => 'k']),
+                "dedicatedAccounts->create no acepta {$name} entre los parámetros: va en las "
+                    . 'opciones',
+            );
+        }
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $accounts->create(['metadata' => ['8812']]),
+        );
+        self::assertStringStartsWith(
+            "metadata tiene que ser un array de string a string, como ['cliente_id' => '8812'], "
+                . 'no una lista.',
+            $error->getMessage(),
+        );
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $accounts->create(['amount' => true]),
+            'amount no puede ser un bool',
+        );
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $accounts->create(['amount' => '45.000,50']),
+            'amount "45.000,50" no es un número',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $accounts->create([], ['idempotencyKey' => 'k']),
+            'options no acepta "idempotencyKey" (¿quisiste decir idempotency_key?)',
+        );
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $accounts->create([], ['idempotency_key' => 'con espacios']),
+            'idempotency_key tiene que tener de 1 a 255 caracteres ASCII visibles',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * El formato del alias, que single_use sea true o false, los largos, los montos y los textos
+     * los valida la API, no el SDK: llegan tal como vinieron y vuelven con el campo en getParam().
+     * Un alias que no está disponible es ALIAS_UNAVAILABLE (422), con alias en data.field.
+     */
+    public function testDedicatedAccountCreateLeavesTheRulesToTheApi(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        $alias = 'alias tiene que tener de 6 a 20 caracteres: letras sin tildes ni ñ, números, '
+            . 'punto o guion, y empezar y terminar con una letra o un número.';
+        // Un monto que no vale (de más o con más de 2 decimales) tiene un solo mensaje en la API.
+        $amount = 'amount tiene que ser un número con hasta 2 decimales '
+            . '(por ejemplo, 1500 o 1500.5).';
+        // Los parámetros, el campo que vuelve en getParam() y el body tal como viajó (el SDK
+        // nunca redondea ni corta: el monto en texto viaja como número JSON).
+        $cases = [
+            [['alias' => 'Cliente 8812'], 'alias', $alias, '{"alias":"Cliente 8812"}'],
+            [['alias' => 'ab1'], 'alias', $alias, '{"alias":"ab1"}'],
+            [['alias' => 'cliente_8812'], 'alias', $alias, '{"alias":"cliente_8812"}'],
+            [['amount' => '100000000'], 'amount', $amount, '{"amount":100000000}'],
+            [['amount' => '0.001'], 'amount', $amount, '{"amount":0.001}'],
+        ];
+        foreach ($cases as [$params, $field, $message, $body]) {
+            $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => $field]);
+            $error = self::assertThrows(
+                InvalidRequestException::class,
+                static fn() => $accounts->create($params),
+                $message,
+                'PARAMETER_INVALID',
+            );
+            self::assertSame($field, $error->getParam());
+            self::assertSame($body, $this->api->last()->body);
+        }
+        // single_use es un booleano JSON: "true", 1 o 0 (lo que haría alguien sin PHPStan) viajan
+        // tal cual y los rechaza la API, con su mensaje.
+        $singleUse = 'single_use tiene que ser true o false.';
+        foreach ([['true', '"true"'], [1, '1'], [0, '0']] as [$value, $json]) {
+            $this->api->addError(400, 'PARAMETER_INVALID', $singleUse, ['field' => 'single_use']);
+            $error = self::assertThrows(
+                InvalidRequestException::class,
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                static fn() => $accounts->create(['single_use' => $value]),
+                $singleUse,
+                'PARAMETER_INVALID',
+            );
+            self::assertSame('single_use', $error->getParam());
+            self::assertSame('{"single_use":' . $json . '}', $this->api->last()->body);
+        }
+        $this->api->addError(
+            422,
+            'ALIAS_UNAVAILABLE',
+            'Ese alias no está disponible. Probá con otro.',
+            ['field' => 'alias'],
+        );
+        $error = self::assertThrows(
+            UnprocessableEntityException::class,
+            static fn() => $accounts->create(['alias' => 'cliente.8812']),
+            'Ese alias no está disponible. Probá con otro.',
+            'ALIAS_UNAVAILABLE',
+        );
+        self::assertSame(['field' => 'alias'], $error->getData());
+        self::assertCount(9, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Un 503 que se puede reintentar (TEMPORARILY_UNAVAILABLE, con Retry-After: 5: varias altas a
+     * la vez) sale otra vez con la misma Idempotency-Key y el mismo body. BANK_UNAVAILABLE llega
+     * con Retry-After: 120 (más de los 60 s que espera el SDK): una sola request, con la clave en
+     * el error, porque reintentar sería otro intento. El tope diario (429 con data.limit en daily
+     * y un Retry-After de más de 60 s), ALIAS_UNAVAILABLE y API_UNAVAILABLE tampoco se reintentan.
+     */
+    public function testDedicatedAccountCreateRetries(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        $params = ['amount' => 45000, 'external_reference' => 'cliente-8812'];
+        $this->api->addError(503, 'TEMPORARILY_UNAVAILABLE', headers: ['Retry-After' => '5']);
+        $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $dedicatedAccount = $accounts->create($params);
+        self::assertSame(DedicatedAccount::STATUS_ACTIVE, $dedicatedAccount->status);
+        self::assertSame([5.0], $this->sleeps);
+        [$first, $second] = $this->api->requests;
+        self::assertSame($first->header('idempotency-key'), $second->header('idempotency-key'));
+        self::assertSame($first->body, $second->body);
+
+        $this->api->addError(
+            503,
+            'BANK_UNAVAILABLE',
+            'No pudimos completar la operación. Probá de nuevo en unos minutos.',
+            null,
+            ['Retry-After' => '120'],
+        );
+        $error = self::assertThrows(
+            ApiException::class,
+            static fn() => $accounts->create($params, ['idempotency_key' => 'cuenta-8812']),
+            errorCode: 'BANK_UNAVAILABLE',
+        );
+        self::assertSame(ApiException::class, $error::class);
+        self::assertSame([503, 120.0], [$error->getHttpStatus(), $error->getRetryAfter()]);
+        self::assertSame('cuenta-8812', $error->getIdempotencyKey());
+        self::assertCount(3, $this->api->requests);
+
+        $this->api->addError(
+            429,
+            'RATE_LIMITED',
+            'Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.',
+            ['limit' => 'daily'],
+            ['Retry-After' => '41234'],
+        );
+        $error = self::assertThrows(
+            RateLimitException::class,
+            static fn() => $accounts->create($params),
+            errorCode: 'RATE_LIMITED',
+        );
+        self::assertSame(41234.0, $error->getRetryAfter());
+        self::assertSame(['limit' => 'daily'], $error->getData());
+        $this->api->addError(422, 'ALIAS_UNAVAILABLE', data: ['field' => 'alias']);
+        self::assertThrows(
+            UnprocessableEntityException::class,
+            static fn() => $accounts->create(['alias' => 'cliente.8812']),
+            errorCode: 'ALIAS_UNAVAILABLE',
+        );
+        $this->api->addError(503, 'API_UNAVAILABLE');
+        self::assertThrows(
+            ApiException::class,
+            static fn() => $accounts->create($params),
+            errorCode: 'API_UNAVAILABLE',
+        );
+        self::assertCount(6, $this->api->requests);
+        self::assertSame([5.0], $this->sleeps);
+    }
+
+    /** GET /v1/dedicated_accounts/:cvu: sin body, sin Idempotency-Key y con el CVU en la ruta. */
+    public function testDedicatedAccountRetrieve(): void
+    {
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $dedicatedAccount = $this->api->client()->dedicatedAccounts->retrieve(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+        );
+        self::assertSame(DedicatedAccount::class, $dedicatedAccount::class);
+        self::assertSame(
+            [DedicatedAccount::STATUS_CLOSED, DedicatedAccount::CLOSED_BY_ACCOUNT],
+            [$dedicatedAccount->status, $dedicatedAccount->closed_by],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['GET', '/v1/dedicated_accounts/' . Fixtures::DEDICATED_ACCOUNT_CVU],
+            [$request->method, $request->path],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertNull($request->header('idempotency-key'));
+        self::assertNull($request->header('content-type'));
+        self::assertNull($request->body);
+        self::assertSame([], $request->query);
+    }
+
+    /**
+     * POST /v1/dedicated_accounts/:cvu/close, sin body y con su Idempotency-Key (una nueva por
+     * llamada, si no pasás la tuya). Cerrar una cerrada la devuelve igual.
+     */
+    public function testDedicatedAccountClose(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        $path = '/v1/dedicated_accounts/' . Fixtures::DEDICATED_ACCOUNT_CVU . '/close';
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $closed = $accounts->close(Fixtures::DEDICATED_ACCOUNT_CVU);
+        self::assertSame(DedicatedAccount::class, $closed::class);
+        self::assertSame(
+            [DedicatedAccount::STATUS_CLOSED, '2026-10-24T18:40:00Z', 'account'],
+            [$closed->status, $closed->closed_at, $closed->closed_by],
+        );
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $accounts->close(Fixtures::DEDICATED_ACCOUNT_CVU);
+        $accounts->close(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+            ['idempotency_key' => 'b8e2d4f6-1a3c-4b57-8d9e-0f2a4c6e8b13'],
+        );
+        $keys = [];
+        foreach ($this->api->requests as $request) {
+            self::assertSame(['POST', $path], [$request->method, $request->path]);
+            self::assertNull($request->body);
+            self::assertNull($request->header('content-type'));
+            self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+            $keys[] = $request->header('idempotency-key') ?? '';
+        }
+        foreach (array_slice($keys, 0, 2) as $key) {
+            self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        }
+        self::assertNotSame($keys[0], $keys[1]);
+        self::assertSame('b8e2d4f6-1a3c-4b57-8d9e-0f2a4c6e8b13', $keys[2]);
+    }
+
+    /**
+     * Una de un solo uso, ya usada: retrieve la trae closed, con closed_by en single_use, y
+     * cerrarla (sin body, como cualquier close) la devuelve como está.
+     */
+    public function testDedicatedAccountSingleUseAlreadyUsed(): void
+    {
+        $path = '/v1/dedicated_accounts/' . Fixtures::DEDICATED_ACCOUNT_SINGLE_USE_CVU;
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_SINGLE_USE);
+        $used = $this->api->client()->dedicatedAccounts->retrieve(
+            Fixtures::DEDICATED_ACCOUNT_SINGLE_USE_CVU,
+        );
+        self::assertSame(
+            [true, DedicatedAccount::STATUS_CLOSED, DedicatedAccount::CLOSED_BY_SINGLE_USE],
+            [$used->single_use, $used->status, $used->closed_by],
+        );
+        self::assertSame(['GET', $path], [$this->api->last()->method, $this->api->last()->path]);
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_SINGLE_USE);
+        $closed = $used->close();
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT_SINGLE_USE, $closed->toArray());
+        self::assertSame(
+            ['POST', $path . '/close'],
+            [$this->api->last()->method, $this->api->last()->path],
+        );
+        self::assertNull($this->api->last()->body);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * El CVU, como cualquier id: nunca vacío ni "." o "..", y codificado en la ruta. Sus dígitos
+     * los valida la API: uno que no tiene 22 dígitos viaja igual y vuelve como
+     * DEDICATED_ACCOUNT_NOT_FOUND, como uno que no es tuyo.
+     */
+    public function testDedicatedAccountCvusAreEncodedAndNeverEmpty(): void
+    {
+        $accounts = $this->api->client()->dedicatedAccounts;
+        $notFound = 'No encontramos esa cuenta dedicada.';
+        $this->api->addError(404, 'DEDICATED_ACCOUNT_NOT_FOUND', $notFound);
+        self::assertThrows(
+            NotFoundException::class,
+            static fn() => $accounts->retrieve('../' . Fixtures::DEDICATED_ACCOUNT_CVU),
+            $notFound,
+            'DEDICATED_ACCOUNT_NOT_FOUND',
+        );
+        self::assertSame(
+            '/v1/dedicated_accounts/..%2F' . Fixtures::DEDICATED_ACCOUNT_CVU,
+            $this->api->last()->path,
+        );
+        $this->api->addError(404, 'DEDICATED_ACCOUNT_NOT_FOUND', $notFound);
+        self::assertThrows(
+            NotFoundException::class,
+            static fn() => $accounts->close('1234'),
+            errorCode: 'DEDICATED_ACCOUNT_NOT_FOUND',
+        );
+        self::assertSame('/v1/dedicated_accounts/1234/close', $this->api->last()->path);
+        $calls = [
+            static fn(string $cvu): mixed => $accounts->retrieve($cvu),
+            static fn(string $cvu): mixed => $accounts->close($cvu),
+            static fn(string $cvu): mixed => DedicatedAccount::constructFrom(
+                ['object' => 'dedicated_account', 'cvu' => $cvu],
+            )->close(),
+        ];
+        $invalid = [
+            ['   ', 'cvu no puede estar vacío.'],
+            ['.', 'cvu no puede ser "." ni "..".'],
+            ['..', 'cvu no puede ser "." ni "..".'],
+        ];
+        foreach ($calls as $call) {
+            foreach ($invalid as [$cvu, $message]) {
+                self::assertThrows(\ValueError::class, static fn() => $call($cvu), $message);
+            }
+        }
+        foreach (array_slice($calls, 0, 2) as $call) {
+            self::assertThrows(
+                \ValueError::class,
+                static fn() => $call(''),
+                'cvu no puede estar vacío.',
+            );
+        }
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $accounts->retrieve(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                ['idempotency_key' => 'k'],
+            ),
+            'La Idempotency-Key solo va en los POST.',
+        );
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     \Closure(RayaClient): mixed,
+     *     int,
+     *     string,
+     *     array<string, string>|null,
+     *     class-string<RayaException>,
+     * }>
+     */
+    public static function dedicatedAccountErrors(): iterable
+    {
+        $create = static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+            ['amount' => 45000, 'external_reference' => 'cliente-8812'],
+        );
+        $retrieve = static fn(RayaClient $client): mixed => $client->dedicatedAccounts->retrieve(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+        );
+        $close = static fn(RayaClient $client): mixed => $client->dedicatedAccounts->close(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+        );
+        // Tu cuenta todavía no tiene las cuentas dedicadas habilitadas.
+        yield 'API_NOT_ENABLED' => [
+            $create,
+            403,
+            'API_NOT_ENABLED',
+            null,
+            PermissionDeniedException::class,
+        ];
+        // Sin tu negocio configurado (solo al crear).
+        yield 'MERCHANT_NOT_CONFIGURED' => [
+            $create,
+            403,
+            'MERCHANT_NOT_CONFIGURED',
+            null,
+            PermissionDeniedException::class,
+        ];
+        yield 'DEDICATED_ACCOUNT_NOT_FOUND en retrieve' => [
+            $retrieve,
+            404,
+            'DEDICATED_ACCOUNT_NOT_FOUND',
+            null,
+            NotFoundException::class,
+        ];
+        yield 'DEDICATED_ACCOUNT_NOT_FOUND en close' => [
+            $close,
+            404,
+            'DEDICATED_ACCOUNT_NOT_FOUND',
+            null,
+            NotFoundException::class,
+        ];
+        yield 'ALIAS_UNAVAILABLE' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+                ['alias' => 'cliente.8812'],
+            ),
+            422,
+            'ALIAS_UNAVAILABLE',
+            ['field' => 'alias'],
+            UnprocessableEntityException::class,
+        ];
+        yield 'PARAMETER_UNKNOWN en close' => [
+            $close,
+            400,
+            'PARAMETER_UNKNOWN',
+            ['field' => 'reason'],
+            InvalidRequestException::class,
+        ];
+        // La misma clave con otro alta (o con un cierre): una clave por operación.
+        yield 'IDEMPOTENCY_KEY_REUSED en create' => [
+            $create,
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            null,
+            IdempotencyException::class,
+        ];
+        yield 'IDEMPOTENCY_KEY_REUSED en close' => [
+            $close,
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            null,
+            IdempotencyException::class,
+        ];
+    }
+
+    /**
+     * @param \Closure(RayaClient): mixed $call
+     * @param array<string, string>|null $data
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('dedicatedAccountErrors')]
+    public function testDedicatedAccountErrors(
+        \Closure $call,
+        int $status,
+        string $code,
+        ?array $data,
+        string $class,
+    ): void {
+        $this->api->addError($status, $code, 'Mensaje de prueba.', $data);
+        $client = $this->api->client();
+        $error = self::assertThrows($class, static fn() => $call($client), errorCode: $code);
+        self::assertSame($class, $error::class);
+        self::assertSame($status, $error->getHttpStatus());
+        self::assertSame('Mensaje de prueba.', $error->getMessage());
+        self::assertSame($data, $error->getData());
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Todavía no están disponibles en un sandbox: con la clave secreta de prueba, las 3 llamadas
+     * responden 403 SANDBOX_NOT_SUPPORTED (y el SDK no las frena: lo decide la API).
+     */
+    public function testDedicatedAccountsSandboxNotSupported(): void
+    {
+        $message = 'Este endpoint todavía no está disponible en un sandbox.';
+        $accounts = $this->api->client(Fixtures::SANDBOX_KEY)->dedicatedAccounts;
+        $calls = [
+            static fn(): mixed => $accounts->create(['amount' => 45000]),
+            static fn(): mixed => $accounts->retrieve(Fixtures::DEDICATED_ACCOUNT_CVU),
+            static fn(): mixed => $accounts->close(Fixtures::DEDICATED_ACCOUNT_CVU),
+        ];
+        foreach ($calls as $call) {
+            $this->api->addError(403, 'SANDBOX_NOT_SUPPORTED', $message);
+            self::assertThrows(
+                PermissionDeniedException::class,
+                $call,
+                $message,
+                'SANDBOX_NOT_SUPPORTED',
+            );
+            self::assertSame(
+                'Bearer ' . Fixtures::SANDBOX_KEY,
+                $this->api->last()->header('authorization'),
+            );
+        }
+        self::assertCount(3, $this->api->requests);
+    }
+
     // --- Sandbox: los test helpers, con la clave secreta de prueba ----------------------------
 
     /**
@@ -4406,6 +5293,52 @@ final class EndpointsTest extends TestCase
         self::assertNull($request->header('idempotency-key'));
         self::assertSame([5.0, 5.0], [$request->timeout, $request->connectTimeout]);
         self::assertCount(4, $this->api->requests);
+    }
+
+    /**
+     * Un pago de monto abierto no tiene monto exacto: sin amount, la API responde
+     * PARAMETER_MISSING (el SDK no sabe si el pago es de monto abierto y manda lo de siempre, sin
+     * body). Con amount, succeeded por lo simulado, nunca failed.
+     */
+    public function testSandboxSimulateTransferOfAnOpenAmountPaymentNeedsAnAmount(): void
+    {
+        $sandbox = $this->api->client(Fixtures::SANDBOX_KEY);
+        $this->api->add(201, Fixtures::SANDBOX_PAYMENT_OPEN_PENDING);
+        $payment = $sandbox->payments->create(['description' => 'Donación']);
+        self::assertNull($payment->amount);
+        self::assertSame(
+            'https://raya.cash/sandbox/pay/' . Fixtures::SANDBOX_PAYMENT_ID,
+            $payment->checkout_url,
+        );
+
+        $this->api->addError(
+            400,
+            'PARAMETER_MISSING',
+            'Falta el parámetro amount.',
+            ['field' => 'amount'],
+        );
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $sandbox->testHelpers->payments->simulateTransfer($payment->id),
+            errorCode: 'PARAMETER_MISSING',
+        );
+        self::assertSame(['amount', 400], [$error->getParam(), $error->getHttpStatus()]);
+        self::assertNull($this->api->last()->body);
+
+        $this->api->add(200, Fixtures::SANDBOX_PAYMENT_OPEN_SUCCEEDED);
+        $paid = $sandbox->testHelpers->payments->simulateTransfer(
+            $payment->id,
+            ['amount' => '1500.50'],
+        );
+        self::assertSame('{"amount":1500.5}', $this->api->last()->body);
+        self::assertNull($this->api->last()->header('idempotency-key'));
+        self::assertSame(Payment::class, $paid::class);
+        self::assertSame(
+            [Payment::STATUS_SUCCEEDED, null, 1500.5, 1500.5],
+            [$paid->status, $paid->failure_code, $paid->amount, $paid->amount_received],
+        );
+        self::assertSame(Fixtures::SANDBOX_PAYMENT_OPEN_SUCCEEDED, $paid->toArray());
+        self::assertCount(3, $this->api->requests); // el 400 no se reintenta
     }
 
     /**
@@ -5029,6 +5962,33 @@ final class EndpointsTest extends TestCase
             'payments->merchants->reactivate recibe 2 argumentos (merchantId y options), no 3: las '
                 . "opciones van en el segundo, como ['api_key' => …].",
         ];
+        yield 'dedicatedAccounts->create' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+                ['amount' => 45000],
+                [],
+                $options,
+            ),
+            'dedicatedAccounts->create recibe 2 argumentos (params y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'dedicatedAccounts->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->retrieve(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                [],
+                $options,
+            ),
+            'dedicatedAccounts->retrieve recibe 2 argumentos (cvu y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'dedicatedAccounts->close' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->close(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                [],
+                $options,
+            ),
+            'dedicatedAccounts->close recibe 2 argumentos (cvu y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
+        ];
         // Los dos con tres: el id, los parámetros y las opciones.
         yield 'payments->merchants->update' => [
             static fn(RayaClient $client): mixed => $client->payments->merchants->update(
@@ -5280,6 +6240,24 @@ final class EndpointsTest extends TestCase
         yield 'payments->merchants->reactivate' => [
             static fn(RayaClient $client): mixed => $client->payments->merchants->reactivate(
                 'mch_x',
+                $options,
+            ),
+        ];
+        yield 'dedicatedAccounts->create' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+                ['amount' => 45000],
+                $options,
+            ),
+        ];
+        yield 'dedicatedAccounts->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->retrieve(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                $options,
+            ),
+        ];
+        yield 'dedicatedAccounts->close' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->close(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
                 $options,
             ),
         ];

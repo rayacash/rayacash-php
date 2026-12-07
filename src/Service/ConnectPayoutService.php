@@ -37,6 +37,10 @@ class ConnectPayoutService
      * que te avisamos con transfer.sent o transfer.failed, con el mismo id. Si falla, te
      * devolvemos amount entero, incluida la comisión.
      *
+     * Si tu cuenta todavía no tiene los payouts activados (los pedís desde Negocios › Connect ›
+     * Transferencias), da PermissionDeniedException con getErrorCode() === 'PAYOUTS_NOT_ACTIVATED'
+     * y no se descuenta nada.
+     *
      * Sale de la cuenta de tu negocio (el origin que te devolvemos): si todavía no tiene una
      * propia, da PermissionDeniedException con getErrorCode() === 'PAYOUT_ORIGIN_UNAVAILABLE'
      * (configurá el descriptor del comercio en Configuración › Negocio). Los cobros se suman a tu

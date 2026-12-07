@@ -81,7 +81,7 @@ class ConnectOrderService
      *     notification_url, el id (we_…) o la URL de un destino tuyo de Developers › Webhooks
      *     para los connect.order.* de este pago; sin él, los destinos suscriptos. expires_in,
      *     cuántos segundos se puede pagar, de 300 a 864000 (10 días); por defecto, el plazo del
-     *     comercio conectado (24 h salvo que lo haya cambiado). Cada pago pending ocupa un CVU
+     *     comercio conectado (60 min salvo que lo haya cambiado). Cada pago pending ocupa un CVU
      *     del comercio: no lo alargues más de lo necesario.
      * @param array{
      *     idempotency_key?: string|null,

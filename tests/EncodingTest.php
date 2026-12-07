@@ -578,6 +578,22 @@ final class EncodingTest extends TestCase
             . 'los parámetros son amount, description, external_reference, return_url, metadata y '
             . 'merchant.',
         ];
+        yield 'parámetro en camelCase de una cuenta dedicada' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+                ['amount' => 45000, 'externalReference' => 'cliente-8812'],
+            ),
+            'dedicatedAccounts->create no acepta "externalReference" (¿quisiste decir '
+            . 'external_reference?): los parámetros son alias, amount, single_use, description, '
+            . 'external_reference y metadata.',
+        ];
+        yield 'parámetro en camelCase de una cuenta dedicada de un solo uso' => [
+            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
+                ['amount' => 45000, 'singleUse' => true],
+            ),
+            'dedicatedAccounts->create no acepta "singleUse" (¿quisiste decir single_use?): los '
+            . 'parámetros son alias, amount, single_use, description, external_reference y '
+            . 'metadata.',
+        ];
         yield 'filtro en camelCase' => [
             static fn(RayaClient $client): mixed => $client->transfers->list(
                 ['createdGte' => '2026-10-23T00:00:00-03:00'],

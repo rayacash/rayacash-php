@@ -7,6 +7,8 @@ namespace RayaCash\Tests;
 use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
+use RayaCash\DedicatedAccountTransfer;
 use RayaCash\Event;
 use RayaCash\Exception\ApiException;
 use RayaCash\IdentityVerification;
@@ -892,6 +894,323 @@ final class ObjectsTest extends TestCase
             [$payment->merchant, $payment->status, $payment->payer?->name],
         );
         self::assertSame(Fixtures::PAYMENT_MERCHANT_SUCCEEDED, $payment->toArray());
+    }
+
+    /**
+     * Una cuenta dedicada: sus 14 campos en el orden de la API (cvu, object, alias, holder_name,
+     * status, amount, single_use, currency, description, external_reference, metadata,
+     * created_at, closed_at y closed_by), sin id ni sub-objetos, single_use como bool, la
+     * metadata como array común y el JSON exacto ida y vuelta; también la de un solo uso ya usada.
+     */
+    public function testDedicatedAccountFieldsInTheOrderOfTheApi(): void
+    {
+        $dedicatedAccount = self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT);
+        self::assertSame(
+            [
+                'cvu',
+                'object',
+                'alias',
+                'holder_name',
+                'status',
+                'amount',
+                'single_use',
+                'currency',
+                'description',
+                'external_reference',
+                'metadata',
+                'created_at',
+                'closed_at',
+                'closed_by',
+            ],
+            array_keys($dedicatedAccount->toArray()),
+        );
+        self::assertSame(
+            [Fixtures::DEDICATED_ACCOUNT_CVU, 'dedicated_account', 'cliente_ejemplo_8812'],
+            [$dedicatedAccount->cvu, $dedicatedAccount->object, $dedicatedAccount->alias],
+        );
+        self::assertSame(
+            ['COMERCIO EJEMPLO', DedicatedAccount::STATUS_ACTIVE, 45000, false, 'ARS'],
+            [
+                $dedicatedAccount->holder_name,
+                $dedicatedAccount->status,
+                $dedicatedAccount->amount,
+                $dedicatedAccount->single_use,
+                $dedicatedAccount->currency,
+            ],
+        );
+        self::assertSame(
+            ['Cuenta del cliente 8812', 'cliente-8812', '2026-10-24T13:05:12Z', null, null],
+            [
+                $dedicatedAccount->description,
+                $dedicatedAccount->external_reference,
+                $dedicatedAccount->created_at,
+                $dedicatedAccount->closed_at,
+                $dedicatedAccount->closed_by,
+            ],
+        );
+        // La metadata es tuya: un array común, no un objeto del SDK.
+        self::assertSame(['cliente_id' => '8812'], $dedicatedAccount->metadata);
+        // closed_by en null también es un campo: está (isset no, porque es null).
+        self::assertArrayHasKey('closed_by', $dedicatedAccount->toArray());
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT, $dedicatedAccount->toArray());
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT, self::jsonRoundTrip($dedicatedAccount));
+        self::assertSame(
+            json_encode(Fixtures::DEDICATED_ACCOUNT, JSON_THROW_ON_ERROR),
+            json_encode($dedicatedAccount, JSON_THROW_ON_ERROR),
+        );
+        // No hay id: la identifica su cvu, un string de 22 dígitos con los ceros de adelante.
+        self::assertFalse(isset($dedicatedAccount->id));
+        self::assertNull($dedicatedAccount->id ?? null);
+        self::assertThrows(
+            \OutOfBoundsException::class,
+            // @phpstan-ignore property.notFound (a propósito: no tiene id)
+            static fn() => $dedicatedAccount->id,
+            "DedicatedAccount no tiene el campo 'id'.",
+        );
+        self::assertMatchesRegularExpression('/\A[0-9]{22}\z/', $dedicatedAccount->cvu);
+
+        $closed = self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        self::assertSame(
+            [DedicatedAccount::STATUS_CLOSED, '2026-10-24T18:40:00Z', 'account'],
+            [$closed->status, $closed->closed_at, $closed->closed_by],
+        );
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT_CLOSED, $closed->toArray());
+        // Sin amount (cualquier monto) y sin alias (no pediste uno y no lo pudimos registrar).
+        $any = self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        self::assertSame([null, null, []], [$any->alias, $any->amount, $any->metadata]);
+        self::assertSame([null, null], [$any->description, $any->external_reference]);
+
+        // Una de un solo uso, ya usada: la cerramos con la primera transferencia que aceptamos,
+        // en ese momento (closed_at), con closed_by en single_use. Las mismas claves, en su orden.
+        $used = self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT_SINGLE_USE);
+        self::assertSame(array_keys(Fixtures::DEDICATED_ACCOUNT), array_keys($used->toArray()));
+        self::assertSame(
+            [
+                Fixtures::DEDICATED_ACCOUNT_SINGLE_USE_CVU,
+                true,
+                DedicatedAccount::STATUS_CLOSED,
+                '2026-10-24T16:45:09Z',
+                DedicatedAccount::CLOSED_BY_SINGLE_USE,
+            ],
+            [$used->cvu, $used->single_use, $used->status, $used->closed_at, $used->closed_by],
+        );
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT_SINGLE_USE, $used->toArray());
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT_SINGLE_USE, self::jsonRoundTrip($used));
+        self::assertSame(
+            json_encode(Fixtures::DEDICATED_ACCOUNT_SINGLE_USE, JSON_THROW_ON_ERROR),
+            json_encode($used, JSON_THROW_ON_ERROR),
+        );
+    }
+
+    /**
+     * Una transferencia a una cuenta dedicada (solo en los eventos): sus 13 campos en el orden de
+     * la API, payer con su clase (DedicatedAccountTransfer\Payer), la metadata plana, y la
+     * devuelta con su motivo y cuándo salió.
+     */
+    public function testDedicatedAccountTransferNestedObjects(): void
+    {
+        $received = self::convertAs(
+            DedicatedAccountTransfer::class,
+            Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+        );
+        self::assertSame(
+            [
+                'id',
+                'object',
+                'dedicated_account',
+                'status',
+                'amount',
+                'currency',
+                'payer',
+                'reference',
+                'external_reference',
+                'metadata',
+                'return_reason',
+                'created_at',
+                'returned_at',
+            ],
+            array_keys($received->toArray()),
+        );
+        self::assertSame(
+            ['dat_7Qm2Xv9Kp4Rt8Wz1Lc6Nb3Hd', 'dedicated_account.transfer'],
+            [$received->id, $received->object],
+        );
+        self::assertSame(
+            [Fixtures::DEDICATED_ACCOUNT_CVU, DedicatedAccountTransfer::STATUS_RECEIVED, 45000],
+            [$received->dedicated_account, $received->status, $received->amount],
+        );
+        self::assertSame(DedicatedAccountTransfer\Payer::class, get_debug_type($received->payer));
+        self::assertSame(
+            ['Juan Ejemplo', '20123456785', '0000123319112992888845'],
+            [$received->payer?->name, $received->payer?->tax_id, $received->payer?->account],
+        );
+        self::assertSame(
+            ['K3P8Q1T6W9Z2B5D7F4H0JM', 'cliente-8812', ['cliente_id' => '8812']],
+            [$received->reference, $received->external_reference, $received->metadata],
+        );
+        self::assertSame([null, null], [$received->return_reason, $received->returned_at]);
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED, $received->toArray());
+        self::assertSame(
+            Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+            self::jsonRoundTrip($received),
+        );
+
+        $returned = self::convertAs(
+            DedicatedAccountTransfer::class,
+            Fixtures::DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+        );
+        self::assertSame(
+            [
+                DedicatedAccountTransfer::STATUS_RETURNED,
+                40000,
+                DedicatedAccountTransfer::RETURN_REASON_AMOUNT_MISMATCH,
+                '2026-10-24T15:04:12Z',
+            ],
+            [
+                $returned->status,
+                $returned->amount,
+                $returned->return_reason,
+                $returned->returned_at,
+            ],
+        );
+        // Los ids son dat_ y 24 letras o números, como los de la API.
+        foreach ([$received->id, $returned->id] as $id) {
+            self::assertMatchesRegularExpression('/\Adat_[0-9A-Za-z]{24}\z/', $id);
+        }
+        // Sin el importe (no lo pudimos leer) y desde una cuenta de Raya (sin reference ni payer).
+        $unreadable = self::convertAs(
+            DedicatedAccountTransfer::class,
+            [
+                ...Fixtures::DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+                'amount' => null,
+                'payer' => null,
+                'reference' => null,
+                'return_reason' => 'amount_not_supported',
+            ],
+        );
+        self::assertSame(
+            [null, null, null, DedicatedAccountTransfer::RETURN_REASON_AMOUNT_NOT_SUPPORTED],
+            [
+                $unreadable->amount,
+                $unreadable->payer,
+                $unreadable->reference,
+                $unreadable->return_reason,
+            ],
+        );
+    }
+
+    /**
+     * Las constantes de las cuentas dedicadas, y los dos object registrados enteros: también
+     * anidados en un objeto sin clase propia, y "dedicated_account.transfer" (con su punto) no se
+     * confunde con "dedicated_account". status, closed_by y return_reason son strings abiertos: un
+     * valor nuevo pasa tal cual.
+     */
+    public function testDedicatedAccountConstantsAndObjectNames(): void
+    {
+        self::assertSame(
+            ['dedicated_account', 'dedicated_account.transfer'],
+            [DedicatedAccount::OBJECT_NAME, DedicatedAccountTransfer::OBJECT_NAME],
+        );
+        self::assertSame(
+            ['active', 'closed', 'account', 'raya', 'single_use'],
+            [
+                DedicatedAccount::STATUS_ACTIVE,
+                DedicatedAccount::STATUS_CLOSED,
+                DedicatedAccount::CLOSED_BY_ACCOUNT,
+                DedicatedAccount::CLOSED_BY_RAYA,
+                DedicatedAccount::CLOSED_BY_SINGLE_USE,
+            ],
+        );
+        self::assertSame(
+            [
+                'received',
+                'returned',
+                'amount_mismatch',
+                'account_closed',
+                'account_unavailable',
+                'amount_not_supported',
+            ],
+            [
+                DedicatedAccountTransfer::STATUS_RECEIVED,
+                DedicatedAccountTransfer::STATUS_RETURNED,
+                DedicatedAccountTransfer::RETURN_REASON_AMOUNT_MISMATCH,
+                DedicatedAccountTransfer::RETURN_REASON_ACCOUNT_CLOSED,
+                DedicatedAccountTransfer::RETURN_REASON_ACCOUNT_UNAVAILABLE,
+                DedicatedAccountTransfer::RETURN_REASON_AMOUNT_NOT_SUPPORTED,
+            ],
+        );
+        // Ni uno más: los dos estados, los 3 closed_by y los 4 motivos de la API.
+        $names = array_keys((new \ReflectionClass(DedicatedAccount::class))->getConstants());
+        self::assertCount(2, preg_grep('/\ASTATUS_/', $names) ?: []);
+        self::assertCount(3, preg_grep('/\ACLOSED_BY_/', $names) ?: []);
+        $names = array_keys(
+            (new \ReflectionClass(DedicatedAccountTransfer::class))->getConstants(),
+        );
+        self::assertCount(2, preg_grep('/\ASTATUS_/', $names) ?: []);
+        self::assertCount(4, preg_grep('/\ARETURN_REASON_/', $names) ?: []);
+        $nested = RayaObject::constructFrom([
+            'account' => Fixtures::DEDICATED_ACCOUNT,
+            'transfer' => Fixtures::DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+            'other' => [...Fixtures::DEDICATED_ACCOUNT, 'object' => 'dedicated_account.v2'],
+        ]);
+        self::assertSame(
+            [DedicatedAccount::class, DedicatedAccountTransfer::class, RayaObject::class],
+            [
+                get_debug_type($nested['account']),
+                get_debug_type($nested['transfer']),
+                get_debug_type($nested['other']),
+            ],
+        );
+        // Un estado o un motivo que el SDK todavía no conoce llega igual.
+        $new = self::convertAs(
+            DedicatedAccountTransfer::class,
+            [
+                ...Fixtures::DEDICATED_ACCOUNT_TRANSFER_RETURNED,
+                'status' => 'reversed',
+                'return_reason' => 'otro_motivo',
+            ],
+        );
+        self::assertSame(['reversed', 'otro_motivo'], [$new->status, $new->return_reason]);
+        // Quién la cerró, también: un valor nuevo llega igual.
+        $closedBy = self::convertAs(
+            DedicatedAccount::class,
+            [...Fixtures::DEDICATED_ACCOUNT_CLOSED, 'closed_by' => 'otro_motivo'],
+        );
+        self::assertSame('otro_motivo', $closedBy->closed_by);
+    }
+
+    /**
+     * Los dedicated_account.*: la cuenta en created y closed (también la de un solo uso, cerrada
+     * con closed_by en single_use), y la transferencia (con su payer) en transfer_received y
+     * transfer_returned.
+     */
+    public function testEventHydratesDedicatedAccountObjects(): void
+    {
+        $cases = [
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_CREATED, DedicatedAccount::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_TRANSFER_RECEIVED, DedicatedAccountTransfer::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_TRANSFER_RETURNED, DedicatedAccountTransfer::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_CLOSED, DedicatedAccount::class],
+            [Fixtures::EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE, DedicatedAccount::class],
+        ];
+        foreach ($cases as [$values, $class]) {
+            $event = Event::constructFrom($values);
+            self::assertSame($values['type'], $event->type);
+            $object = $event->data->object;
+            self::assertSame($class, get_debug_type($object));
+            self::assertSame($values['data']['object'], $object->toArray());
+        }
+        $event = Event::constructFrom(Fixtures::EVENT_DEDICATED_ACCOUNT_TRANSFER_RECEIVED);
+        $transfer = $event->data->object;
+        self::assertInstanceOf(DedicatedAccountTransfer::class, $transfer);
+        self::assertSame(DedicatedAccountTransfer\Payer::class, get_debug_type($transfer->payer));
+        $event = Event::constructFrom(Fixtures::EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE);
+        $used = $event->data->object;
+        self::assertInstanceOf(DedicatedAccount::class, $used);
+        self::assertSame(
+            [Event::TYPE_DEDICATED_ACCOUNT_CLOSED, true, DedicatedAccount::CLOSED_BY_SINGLE_USE],
+            [$event->type, $used->single_use, $used->closed_by],
+        );
     }
 
     public function testUserNestedObjects(): void

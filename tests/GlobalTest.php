@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
+use RayaCash\DedicatedAccount;
 use RayaCash\Exception\ApiException;
 use RayaCash\Exception\AuthenticationException;
 use RayaCash\HttpClient\HttpClientInterface;
@@ -111,6 +112,16 @@ final class GlobalTest extends TestCase
         self::assertSame('refunded', $refunded->status);
         self::assertSame('/v1/payments/' . Fixtures::PAYMENT_ID . '/refund', $api->last()->path);
         self::assertSame('r-1', $api->last()->header('idempotency-key'));
+
+        // Sin amount, un pago de monto abierto: amount no viaja y el pago lo trae en null.
+        $api->add(201, Fixtures::PAYMENT_OPEN_PENDING);
+        $open = Payment::create([], ['idempotency_key' => 'donacion-731-pago']);
+        self::assertSame('{}', $api->last()->body);
+        self::assertSame('donacion-731-pago', $api->last()->header('idempotency-key'));
+        self::assertNull($open->amount);
+        $api->add(201, Fixtures::PAYMENT_OPEN_PENDING);
+        Payment::create(['amount' => null, 'external_reference' => 'donacion-731']);
+        self::assertSame(['external_reference' => 'donacion-731'], $api->lastJson());
 
         // Los payouts de Raya Connect, con la clave secreta, como las transferencias.
         $api->add(201, Fixtures::CONNECT_PAYOUT_PENDING);
@@ -718,6 +729,119 @@ final class GlobalTest extends TestCase
             }
         }
         self::assertCount(4, $this->api->requests);
+    }
+
+    /**
+     * Las cuentas dedicadas con el estilo global y la clave secreta: DedicatedAccount::create() y
+     * retrieve(), y por CVU closeByCvu() (DedicatedAccount.close(cvu) en Python y Node: PHP no
+     * deja tener un close() estático y otro de instancia, y una cuenta dedicada no tiene id).
+     */
+    public function testDedicatedAccountEndpointsWithTheGlobalStyle(): void
+    {
+        $api = $this->globalApi();
+        $path = '/v1/dedicated_accounts/' . Fixtures::DEDICATED_ACCOUNT_CVU;
+        $api->add(201, Fixtures::DEDICATED_ACCOUNT);
+        $dedicatedAccount = DedicatedAccount::create(
+            ['amount' => 45000, 'external_reference' => 'cliente-8812'],
+            ['idempotency_key' => 'cuenta-8812'],
+        );
+        self::assertSame(DedicatedAccount::class, $dedicatedAccount::class);
+        self::assertSame(
+            ['amount' => 45000, 'external_reference' => 'cliente-8812'],
+            $api->lastJson(),
+        );
+        self::assertSame(
+            ['POST', '/v1/dedicated_accounts', 'cuenta-8812'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+        // Sin parámetros: {} (cualquier monto, con un alias que generamos).
+        $api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
+        self::assertNull(DedicatedAccount::create()->amount);
+        self::assertSame('{}', $api->last()->body);
+
+        $api->add(200, Fixtures::DEDICATED_ACCOUNT);
+        $dedicatedAccount = DedicatedAccount::retrieve(Fixtures::DEDICATED_ACCOUNT_CVU);
+        self::assertSame('active', $dedicatedAccount->status);
+        self::assertSame(['GET', $path], [$api->last()->method, $api->last()->path]);
+
+        $api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $closed = DedicatedAccount::closeByCvu(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+            ['idempotency_key' => 'cierre-8812'],
+        );
+        self::assertSame('closed', $closed->status);
+        self::assertSame(
+            ['POST', $path . '/close', 'cierre-8812'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+        self::assertNull($api->last()->body);
+
+        // Con la clave de otra cuenta, por llamada.
+        $api->add(200, Fixtures::DEDICATED_ACCOUNT);
+        DedicatedAccount::retrieve(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+            ['api_key' => Fixtures::OTHER_KEY],
+        );
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $this->lastAuthorization());
+        self::assertCount(5, $api->requests);
+    }
+
+    /**
+     * $dedicatedAccount->close() devuelve la cuenta cerrada y usa el cliente del que vino (o el
+     * estilo global). Por CVU, con el estilo global, es closeByCvu(): close() es de la que ya
+     * tenés.
+     */
+    public function testDedicatedAccountInstanceClose(): void
+    {
+        $this->globalApi();
+        $path = '/v1/dedicated_accounts/' . Fixtures::DEDICATED_ACCOUNT_CVU . '/close';
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT);
+        $dedicatedAccount = DedicatedAccount::retrieve(Fixtures::DEDICATED_ACCOUNT_CVU);
+        $this->api->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $closed = $dedicatedAccount->close();
+        self::assertSame(['closed', 'active'], [$closed->status, $dedicatedAccount->status]);
+        self::assertSame(['POST', $path], [$this->api->last()->method, $this->api->last()->path]);
+        self::assertNull($this->api->last()->body);
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+
+        // Con el cliente del que vino, no con el estilo global.
+        $otherApi = new MockApi();
+        $otherApi->add(200, Fixtures::DEDICATED_ACCOUNT);
+        $fromClient = $otherApi->client(Fixtures::OTHER_KEY)->dedicatedAccounts->retrieve(
+            Fixtures::DEDICATED_ACCOUNT_CVU,
+        );
+        $otherApi->add(200, Fixtures::DEDICATED_ACCOUNT_CLOSED);
+        $fromClient->close(['idempotency_key' => 'cierre-1']);
+        $request = $otherApi->last();
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $request->header('authorization'));
+        self::assertSame('cierre-1', $request->header('idempotency-key'));
+        self::assertSame($path, $request->path);
+        self::assertCount(2, $this->api->requests);
+
+        // Por CVU, con el estilo global, es closeByCvu(): close() es de la cuenta que ya tenés.
+        $error = self::assertThrows(
+            \Error::class,
+            // @phpstan-ignore method.staticCall, argument.type (como DedicatedAccount.close(cvu))
+            static fn() => DedicatedAccount::close(Fixtures::DEDICATED_ACCOUNT_CVU),
+            'cannot be called statically',
+        );
+        self::assertSame(\Error::class, $error::class);
+        // Sin cvu (armada a mano), no hay cuál cerrar: antes de mandar nada.
+        $withoutCvu = [
+            [],
+            ['object' => 'dedicated_account', 'cvu' => ''],
+            ['object' => 'dedicated_account', 'cvu' => null],
+            ['object' => 'dedicated_account', 'cvu' => 8812],
+        ];
+        foreach ($withoutCvu as $values) {
+            self::assertThrows(
+                \ValueError::class,
+                static fn() => DedicatedAccount::constructFrom($values)->close(),
+                'Esta DedicatedAccount no tiene cvu: no se puede cerrar.',
+            );
+        }
+        self::assertCount(2, $this->api->requests);
     }
 
     public function testInstanceRefund(): void
@@ -1424,6 +1548,36 @@ final class GlobalTest extends TestCase
             static fn(): mixed => Merchant::constructFrom(['object' => 'merchant', 'id' => 'mch_x'])
                 ->deactivate([], $options),
             '$merchant->deactivate recibe 1 argumento (options), no 2: las opciones van en el '
+                . "primero, como ['api_key' => …].",
+        ];
+        yield 'DedicatedAccount::create' => [
+            static fn(): mixed => DedicatedAccount::create(['amount' => 45000], [], $options),
+            'DedicatedAccount::create recibe 2 argumentos (params y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'DedicatedAccount::retrieve' => [
+            static fn(): mixed => DedicatedAccount::retrieve(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                [],
+                $options,
+            ),
+            'DedicatedAccount::retrieve recibe 2 argumentos (cvu y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'DedicatedAccount::closeByCvu' => [
+            static fn(): mixed => DedicatedAccount::closeByCvu(
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+                [],
+                $options,
+            ),
+            'DedicatedAccount::closeByCvu recibe 2 argumentos (cvu y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
+        yield '$dedicatedAccount->close' => [
+            static fn(): mixed => DedicatedAccount::constructFrom(
+                ['object' => 'dedicated_account', 'cvu' => Fixtures::DEDICATED_ACCOUNT_CVU],
+            )->close([], $options),
+            '$dedicatedAccount->close recibe 1 argumento (options), no 2: las opciones van en el '
                 . "primero, como ['api_key' => …].",
         ];
     }

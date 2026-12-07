@@ -12,14 +12,19 @@ use RayaCash\Service\SandboxPaymentHelpersService;
 /**
  * Un cobro único por transferencia bancaria, con un CVU y un alias exclusivos.
  *
- * Entregá el pedido solo cuando status es succeeded. Mientras está pending, el CVU y el alias
- * son exclusivos de este pago; cuando deja de estarlo, dejá de mostrarlos. status puede sumar
- * valores nuevos: tu código tiene que ignorarlos.
+ * Entregá el pedido solo cuando status es succeeded. En un pago de monto abierto (creado sin
+ * amount), cualquier transferencia lo deja succeeded: antes de entregar, mirá también
+ * amount_received. Mientras está pending, el CVU y el alias son exclusivos de este pago; cuando
+ * deja de estarlo, dejá de mostrarlos. status puede sumar valores nuevos: tu código tiene que
+ * ignorarlos.
  *
  * @property-read string $id
  * @property-read 'payment' $object
  * @property-read 'pending'|'succeeded'|'failed'|'expired'|'refunded' $status
- * @property-read int|float $amount Cuánto tiene que transferir quien paga, en pesos.
+ * @property-read int|float|null $amount Cuánto tiene que transferir quien paga, en pesos. null en
+ *     un pago de monto abierto (creado sin amount, con la API o con un link de pago de monto
+ *     abierto) mientras no llega la transferencia (pending o expired); cuando llega, es lo
+ *     recibido, igual a amount_received.
  * @property-read int|float|null $amount_received Cuánto recibimos (null hasta que llega).
  * @property-read string $currency Siempre 'ARS'.
  * @property-read string|null $description
@@ -31,7 +36,8 @@ use RayaCash\Service\SandboxPaymentHelpersService;
  * @property-read string|null $merchant El id del merchant en cuyo nombre cobraste (mch_…), o null.
  *     Un pago de antes de que la API sumara el campo no lo trae (el replay de una
  *     Idempotency-Key o un webhook reenviado): leelo con `$payment->merchant ?? null`.
- * @property-read 'amount_mismatch'|null $failure_code amount_mismatch si transfirieron de menos.
+ * @property-read 'amount_mismatch'|null $failure_code amount_mismatch si transfirieron de menos
+ *     (nunca en un pago de monto abierto).
  * @property-read array<array-key, string> $metadata Tus pares clave-valor ([] si no mandaste).
  *     PHP convierte las claves que parecen enteros ('8812') en int, y "0", "1"… en una lista:
  *     para mandarla de vuelta, (object) $payment->metadata.
@@ -83,11 +89,11 @@ final class Payment extends RayaObject
     // y SandboxPaymentHelpersService. ---
 
     /**
-     * Crea un pago con un CVU exclusivo (con merchant, a nombre de su descriptor). Usá un timeout
-     * de al menos 60 s (es el default).
+     * Crea un pago con un CVU exclusivo (con merchant, a nombre de su descriptor; sin amount, de
+     * monto abierto). Usá un timeout de al menos 60 s (es el default).
      *
      * @param array{
-     *     amount: int|float|string|\Stringable,
+     *     amount?: int|float|string|\Stringable|null,
      *     description?: string|null,
      *     external_reference?: string|null,
      *     return_url?: string|null,

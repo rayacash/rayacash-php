@@ -5,7 +5,7 @@ declare(strict_types=1);
 // Cobrar con un pago: crea un pago y muestra los datos para transferir.
 //
 // ATENCIÓN: correr este script crea un pago en tu negocio, que reserva un CVU hasta que vence
-// (24 h, salvo que tu negocio tenga otro plazo).
+// (60 min, salvo que tu negocio tenga otro plazo).
 //
 //   RAYA_SECRET_KEY=raya_sk_live_… php examples/cobrar-con-un-pago.php
 
