@@ -2,6 +2,16 @@
 
 Los cambios de cada versión de `rayacash/rayacash-php` publicada en [Packagist](https://packagist.org/packages/rayacash/rayacash-php). Sigue [semver](https://semver.org/lang/es/): los cambios incompatibles solo llegan en una versión mayor (`2.0.0`), y los anotamos acá.
 
+## 1.6.1
+
+Cuentas dedicadas: el alias ya no se elige. La API dejó de aceptar `alias` al crear una cuenta dedicada: lo generamos siempre nosotros, y si viene responde `InvalidRequestException` con `getErrorCode() === 'PARAMETER_UNKNOWN'`. También dejó de devolver `ALIAS_UNAVAILABLE`. Esta versión saca del SDK lo que la API ya no tiene. Como `rayacash` 1.6.1 para Python y Node.js.
+
+- `$client->dedicatedAccounts->create()` y `DedicatedAccount::create()` ya no reciben `'alias'` en `$params`: pasarlo, con cualquier valor (también `null`, que hasta la 1.6.0 no viajaba), falla con `\TypeError` sin mandar nada, como cualquier clave desconocida. El body viaja en el orden de la API: `amount`, `single_use`, `description`, `external_reference` y `metadata`.
+- `$dedicatedAccount->alias` no cambia: es el alias que generamos, o `null` si no pudimos registrarle uno (la cuenta recibe igual por su CVU).
+- Errores: sale `ALIAS_UNAVAILABLE`, y el catálogo queda en 69 códigos.
+- README: «Cuentas dedicadas» y «Errores» sin el alias elegido, y lo mismo en `examples/cuentas-dedicadas.php`.
+- Es incompatible solo para el código que pasaba `alias`, que la API ya rechaza: por eso va en una versión de corrección y no espera a la 2.0.0.
+
 ## 1.6.0
 
 Monto abierto: creá un pago sin `amount` y quien paga transfiere el monto que quiera, que es el monto del pago. Sirve para donaciones, señas o cuotas que elige quien paga. Como `rayacash` 1.6.0 para Python y Node.js.

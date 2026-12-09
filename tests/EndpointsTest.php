@@ -4503,9 +4503,9 @@ final class EndpointsTest extends TestCase
 
     /**
      * POST /v1/dedicated_accounts: el body en el orden de la API (publicapi/dedicated_params.py:
-     * alias, amount, single_use, description, external_reference y metadata), no en el de tu
-     * array, con una Idempotency-Key por llamada. Vuelve 201 con la cuenta active, su cvu y su
-     * alias.
+     * amount, single_use, description, external_reference y metadata), no en el de tu array, con
+     * una Idempotency-Key por llamada. Vuelve 201 con la cuenta active, su cvu y su alias (el que
+     * generamos).
      */
     public function testDedicatedAccountCreate(): void
     {
@@ -4546,15 +4546,15 @@ final class EndpointsTest extends TestCase
         self::assertNotNull($response);
         self::assertSame([$key, 201], [$response->idempotencyKey, $response->httpStatus]);
 
-        // Con un alias y con tu clave (la del ejemplo de la referencia): primero el alias, y la
-        // misma clave en el header y en la respuesta.
+        // Con tu clave (la del ejemplo de la referencia): primero amount, aunque llegue después, y
+        // la misma clave en el header y en la respuesta.
         $this->api->add(201, Fixtures::DEDICATED_ACCOUNT);
         $dedicatedAccount = $this->api->client()->dedicatedAccounts->create(
-            ['external_reference' => 'cliente-8812', 'alias' => 'socio.8812'],
+            ['external_reference' => 'cliente-8812', 'amount' => 45000],
             ['idempotency_key' => '6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64'],
         );
         self::assertSame(
-            '{"alias":"socio.8812","external_reference":"cliente-8812"}',
+            '{"amount":45000,"external_reference":"cliente-8812"}',
             $this->api->last()->body,
         );
         self::assertSame(
@@ -4597,7 +4597,6 @@ final class EndpointsTest extends TestCase
 
         $this->api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
         $accounts->create([
-            'alias' => null,
             'amount' => null,
             'single_use' => null,
             'description' => null,
@@ -4657,16 +4656,14 @@ final class EndpointsTest extends TestCase
             'description' => 'Pago único del cliente 9031',
             'single_use' => true,
             'amount' => 45000,
-            'alias' => 'socio.9031',
         ]);
         // El body en ASCII (la ú viaja escapada): el comienzo, crudo, y el resto, decodificado.
         self::assertStringStartsWith(
-            '{"alias":"socio.9031","amount":45000,"single_use":true,"description":"Pago ',
+            '{"amount":45000,"single_use":true,"description":"Pago ',
             $this->api->last()->body ?? '',
         );
         self::assertSame(
             [
-                'alias' => 'socio.9031',
                 'amount' => 45000,
                 'single_use' => true,
                 'description' => 'Pago único del cliente 9031',
@@ -4745,8 +4742,8 @@ final class EndpointsTest extends TestCase
             self::assertThrows(
                 \TypeError::class,
                 static fn() => $accounts->create([$name => 'x']),
-                "dedicatedAccounts->create no acepta \"{$name}\": los parámetros son alias, "
-                    . 'amount, single_use, description, external_reference y metadata.',
+                "dedicatedAccounts->create no acepta \"{$name}\": los parámetros son amount, "
+                    . 'single_use, description, external_reference y metadata.',
             );
         }
         self::assertThrows(
@@ -4802,26 +4799,93 @@ final class EndpointsTest extends TestCase
     }
 
     /**
-     * El formato del alias, que single_use sea true o false, los largos, los montos y los textos
-     * los valida la API, no el SDK: llegan tal como vinieron y vuelven con el campo en getParam().
-     * Un alias que no está disponible es ALIAS_UNAVAILABLE (422), con alias en data.field.
+     * El alias no se elige (desde la 1.6.1): lo generamos nosotros, y la API responde
+     * PARAMETER_UNKNOWN si viene, con cualquier valor. 'alias' ya no es un parámetro: con un
+     * texto, en null (que hasta la 1.6.0 no viajaba) o vacío, solo o con otros, falla con
+     * \TypeError antes de mandar nada, como cualquier clave desconocida. Por rawRequest, que no
+     * mira los parámetros, llega a la API y vuelve InvalidRequestException, con alias en
+     * getParam().
+     */
+    public function testDedicatedAccountCreateRejectsTheAlias(): void
+    {
+        $client = $this->api->client();
+        $accounts = $client->dedicatedAccounts;
+        $message = 'dedicatedAccounts->create no acepta "alias": los parámetros son amount, '
+            . 'single_use, description, external_reference y metadata.';
+        $calls = [
+            static fn(): mixed => $accounts->create(['alias' => 'socio.8812']),
+            static fn(): mixed => $accounts->create(['alias' => null]),
+            static fn(): mixed => $accounts->create(['alias' => '']),
+            static fn(): mixed => $accounts->create(
+                [
+                    'amount' => 45000,
+                    'external_reference' => 'cliente-8812',
+                    'alias' => 'socio.8812',
+                ],
+                ['idempotency_key' => '6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64'],
+            ),
+        ];
+        foreach ($calls as $call) {
+            $error = self::thrown($call);
+            self::assertSame([\TypeError::class, $message], [$error::class, $error->getMessage()]);
+        }
+        self::assertSame([], $this->api->requests);
+
+        $this->api->addError(
+            400,
+            'PARAMETER_UNKNOWN',
+            'No reconocemos el parámetro alias.',
+            ['field' => 'alias'],
+        );
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $client->rawRequest(
+                'post',
+                '/v1/dedicated_accounts',
+                body: ['alias' => 'socio.8812'],
+            ),
+            'No reconocemos el parámetro alias.',
+            'PARAMETER_UNKNOWN',
+        );
+        self::assertSame('alias', $error->getParam());
+        self::assertSame('{"alias":"socio.8812"}', $this->api->last()->body);
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Que single_use sea true o false, los largos, los montos y los textos los valida la API, no
+     * el SDK: llegan tal como vinieron y vuelven con el campo en getParam().
      */
     public function testDedicatedAccountCreateLeavesTheRulesToTheApi(): void
     {
         $accounts = $this->api->client()->dedicatedAccounts;
-        $alias = 'alias tiene que tener de 6 a 20 caracteres: letras sin tildes ni ñ, números, '
-            . 'punto o guion, y empezar y terminar con una letra o un número.';
         // Un monto que no vale (de más o con más de 2 decimales) tiene un solo mensaje en la API.
         $amount = 'amount tiene que ser un número con hasta 2 decimales '
             . '(por ejemplo, 1500 o 1500.5).';
+        $description = 'description tiene que ser un texto de hasta 255 caracteres, sin '
+            . 'caracteres de control.';
+        $reference = 'external_reference tiene que ser un texto de una sola línea, de hasta 255 '
+            . 'caracteres.';
+        $long = str_repeat('a', 256);
         // Los parámetros, el campo que vuelve en getParam() y el body tal como viajó (el SDK
-        // nunca redondea ni corta: el monto en texto viaja como número JSON).
+        // nunca redondea ni corta: el monto en texto viaja como número JSON, y un texto largo o
+        // de más de una línea, entero).
         $cases = [
-            [['alias' => 'Cliente 8812'], 'alias', $alias, '{"alias":"Cliente 8812"}'],
-            [['alias' => 'ab1'], 'alias', $alias, '{"alias":"ab1"}'],
-            [['alias' => 'cliente_8812'], 'alias', $alias, '{"alias":"cliente_8812"}'],
             [['amount' => '100000000'], 'amount', $amount, '{"amount":100000000}'],
             [['amount' => '0.001'], 'amount', $amount, '{"amount":0.001}'],
+            [
+                ['description' => $long],
+                'description',
+                $description,
+                '{"description":"' . $long . '"}',
+            ],
+            [
+                ['external_reference' => "cliente\n8812"],
+                'external_reference',
+                $reference,
+                '{"external_reference":"cliente\n8812"}',
+            ],
         ];
         foreach ($cases as [$params, $field, $message, $body]) {
             $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => $field]);
@@ -4849,20 +4913,7 @@ final class EndpointsTest extends TestCase
             self::assertSame('single_use', $error->getParam());
             self::assertSame('{"single_use":' . $json . '}', $this->api->last()->body);
         }
-        $this->api->addError(
-            422,
-            'ALIAS_UNAVAILABLE',
-            'Ese alias no está disponible. Probá con otro.',
-            ['field' => 'alias'],
-        );
-        $error = self::assertThrows(
-            UnprocessableEntityException::class,
-            static fn() => $accounts->create(['alias' => 'cliente.8812']),
-            'Ese alias no está disponible. Probá con otro.',
-            'ALIAS_UNAVAILABLE',
-        );
-        self::assertSame(['field' => 'alias'], $error->getData());
-        self::assertCount(9, $this->api->requests);
+        self::assertCount(7, $this->api->requests);
         self::assertSame([], $this->sleeps);
     }
 
@@ -4871,7 +4922,7 @@ final class EndpointsTest extends TestCase
      * la vez) sale otra vez con la misma Idempotency-Key y el mismo body. BANK_UNAVAILABLE llega
      * con Retry-After: 120 (más de los 60 s que espera el SDK): una sola request, con la clave en
      * el error, porque reintentar sería otro intento. El tope diario (429 con data.limit en daily
-     * y un Retry-After de más de 60 s), ALIAS_UNAVAILABLE y API_UNAVAILABLE tampoco se reintentan.
+     * y un Retry-After de más de 60 s) y API_UNAVAILABLE tampoco se reintentan.
      */
     public function testDedicatedAccountCreateRetries(): void
     {
@@ -4917,19 +4968,13 @@ final class EndpointsTest extends TestCase
         );
         self::assertSame(41234.0, $error->getRetryAfter());
         self::assertSame(['limit' => 'daily'], $error->getData());
-        $this->api->addError(422, 'ALIAS_UNAVAILABLE', data: ['field' => 'alias']);
-        self::assertThrows(
-            UnprocessableEntityException::class,
-            static fn() => $accounts->create(['alias' => 'cliente.8812']),
-            errorCode: 'ALIAS_UNAVAILABLE',
-        );
         $this->api->addError(503, 'API_UNAVAILABLE');
         self::assertThrows(
             ApiException::class,
             static fn() => $accounts->create($params),
             errorCode: 'API_UNAVAILABLE',
         );
-        self::assertCount(6, $this->api->requests);
+        self::assertCount(5, $this->api->requests);
         self::assertSame([5.0], $this->sleeps);
     }
 
@@ -5132,15 +5177,6 @@ final class EndpointsTest extends TestCase
             'DEDICATED_ACCOUNT_NOT_FOUND',
             null,
             NotFoundException::class,
-        ];
-        yield 'ALIAS_UNAVAILABLE' => [
-            static fn(RayaClient $client): mixed => $client->dedicatedAccounts->create(
-                ['alias' => 'cliente.8812'],
-            ),
-            422,
-            'ALIAS_UNAVAILABLE',
-            ['field' => 'alias'],
-            UnprocessableEntityException::class,
         ];
         yield 'PARAMETER_UNKNOWN en close' => [
             $close,

@@ -25,7 +25,7 @@ use RayaCash\Util\LoggerInterface;
 final class RayaCash
 {
     /** La versión del SDK: la única fuente (User-Agent, CHANGELOG, release). */
-    public const VERSION = '1.6.0';
+    public const VERSION = '1.6.1';
     public const DEFAULT_API_BASE = 'https://api.raya.cash';
     /** Segundos por intento: el servidor corta a los 60 s y crear un pago puede tardar ~40 s. */
     public const DEFAULT_TIMEOUT = 65;

@@ -36,9 +36,9 @@ $first = $argv[2] ?? null;
 $second = $argv[3] ?? null;
 
 if ($command === 'crear' && $first !== null) {
-    // Sin monto, la cuenta acepta cualquiera; con monto, solo ese (otro se devuelve). Sin alias,
-    // generamos uno. En tu sistema: generá la clave y guardala con tu cliente ANTES de llamar, y
-    // reusala si reintentás (crear una cuenta puede tardar hasta 45 s).
+    // Sin monto, la cuenta acepta cualquiera; con monto, solo ese (otro se devuelve). El alias lo
+    // generamos nosotros. En tu sistema: generá la clave y guardala con tu cliente ANTES de llamar,
+    // y reusala si reintentás (crear una cuenta puede tardar hasta 45 s).
     try {
         $dedicatedAccount = $client->dedicatedAccounts->create(
             ['amount' => $second, 'external_reference' => $first],

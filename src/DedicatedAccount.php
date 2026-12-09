@@ -23,8 +23,8 @@ use RayaCash\Service\DedicatedAccountService;
  * @property-read string $cvu El CVU: 22 dígitos, siempre como string. Es solo de esta cuenta y
  *     nunca se vuelve a usar, tampoco después de cerrarla.
  * @property-read 'dedicated_account' $object
- * @property-read string|null $alias El alias del CVU: el que pediste o uno que generamos. null si
- *     no pediste uno y no lo pudimos registrar. Tampoco se vuelve a usar.
+ * @property-read string|null $alias El alias del CVU: lo generamos nosotros (no se puede elegir).
+ *     null si no lo pudimos registrar (recibe igual por su CVU). Tampoco se vuelve a usar.
  * @property-read string $holder_name El titular que ve quien transfiere: el nombre de tu negocio
  *     de Configuración › Negocio, o RAYA CASH si no tenías uno o no lo pudimos usar al crearla.
  *     No cambia después.
@@ -87,7 +87,6 @@ final class DedicatedAccount extends RayaObject
      * `$client->dedicatedAccounts->create()`.
      *
      * @param array{
-     *     alias?: string|null,
      *     amount?: int|float|string|\Stringable|null,
      *     single_use?: bool|null,
      *     description?: string|null,

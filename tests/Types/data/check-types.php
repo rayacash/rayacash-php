@@ -576,14 +576,15 @@ function merchants(RayaClient $client, Payment $payment): void
 
 /**
  * Las cuentas dedicadas: un CVU fijo por cliente, con tu clave secreta. status, closed_by y
- * return_reason son strings abiertos (pueden sumarse valores); single_use, un bool.
+ * return_reason son strings abiertos (pueden sumarse valores); single_use, un bool. El alias lo
+ * generamos nosotros: desde la 1.6.1 no es un parámetro (lo frena el SDK al llamar: las formas
+ * de PHPStan aceptan claves de más), y en la cuenta es string|null.
  */
 function dedicatedAccounts(RayaClient $client, \Stringable $decimal): void
 {
     assertType('RayaCash\Service\DedicatedAccountService', $client->dedicatedAccounts);
     $dedicatedAccount = $client->dedicatedAccounts->create(
         [
-            'alias' => 'socio.8812',
             'amount' => 45000,
             'single_use' => true,
             'description' => 'Cuenta del cliente 8812',
@@ -624,7 +625,7 @@ function dedicatedAccounts(RayaClient $client, \Stringable $decimal): void
     );
     assertType(
         'RayaCash\DedicatedAccount',
-        $client->dedicatedAccounts->create(['amount' => null, 'alias' => null]),
+        $client->dedicatedAccounts->create(['amount' => null, 'metadata' => null]),
     );
     // single_use en false o en null es como no mandarlo.
     assertType(
