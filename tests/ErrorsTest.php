@@ -31,7 +31,7 @@ use RayaCash\Tests\Support\TestCase;
 final class ErrorsTest extends TestCase
 {
     /**
-     * Los 69 códigos del contrato (api.md › Códigos de error), en el orden de
+     * Los 70 códigos del contrato (api.md › Códigos de error), en el orden de
      * publicapi/tests_catalog.py de la API: con los de Identidad (IDENTITY_NOT_ACTIVATED después
      * de PAYOUT_ORIGIN_UNAVAILABLE), los del sandbox (SANDBOX_NOT_SUPPORTED y SANDBOX_ONLY después
      * de APP_DISABLED), los 7 de Raya PSP, cada uno al final de su bloque de HTTP, los 2 del
@@ -45,11 +45,9 @@ final class ErrorsTest extends TestCase
      * titular desde una cuenta que solo puede transferir al mismo titular, con cualquier clave),
      * PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
      * TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en
-     * la cuenta: vienen deshabilitadas y las habilita Raya). Y el de las cuentas dedicadas
-     * (1.6.0), DEDICATED_ACCOUNT_NOT_FOUND, al final del bloque 404, después de
-     * MERCHANT_NOT_FOUND. ALIAS_UNAVAILABLE (422, el alias pedido no estaba disponible), que
-     * cerraba el bloque 422 después de DESCRIPTOR_REJECTED, salió en la 1.6.1: el alias de una
-     * cuenta dedicada ya no se elige.
+     * la cuenta: vienen deshabilitadas y las habilita Raya). Y los 2 de las cuentas dedicadas
+     * (1.6.0), cada uno al final de su bloque: DEDICATED_ACCOUNT_NOT_FOUND después de
+     * MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE después de DESCRIPTOR_REJECTED.
      */
     private const CATALOG = [
         ['INVALID_JSON', 400, InvalidRequestException::class],
@@ -115,6 +113,7 @@ final class ErrorsTest extends TestCase
         ['CUSTOMER_DATA_MISMATCH', 422, UnprocessableEntityException::class],
         ['TAX_ID_NOT_REGISTERED', 422, UnprocessableEntityException::class],
         ['DESCRIPTOR_REJECTED', 422, UnprocessableEntityException::class],
+        ['ALIAS_UNAVAILABLE', 422, UnprocessableEntityException::class],
         ['RATE_LIMITED', 429, RateLimitException::class],
         ['INTERNAL_ERROR', 500, ApiException::class],
         ['BANK_UNAVAILABLE', 503, ApiException::class],
@@ -125,10 +124,10 @@ final class ErrorsTest extends TestCase
 
     private const PARAMETER_INVALID = 'amount tiene que ser un número con hasta 2 decimales.';
 
-    public function testCatalogHasThe69Codes(): void
+    public function testCatalogHasThe70Codes(): void
     {
-        self::assertCount(69, self::CATALOG);
-        self::assertCount(69, array_unique(array_column(self::CATALOG, 0)));
+        self::assertCount(70, self::CATALOG);
+        self::assertCount(70, array_unique(array_column(self::CATALOG, 0)));
     }
 
     /**
@@ -194,11 +193,9 @@ final class ErrorsTest extends TestCase
      * Los de los merchants van donde los pone la API (publicapi/errors.py), al final de su bloque
      * de HTTP en la 1.5.0: MERCHANT_NOT_FOUND justo después de INVOICE_NOT_FOUND,
      * MERCHANT_STATUS_CONFLICT justo después de CUSTOMER_STATUS_CONFLICT y DESCRIPTOR_REJECTED
-     * justo después de TAX_ID_NOT_REGISTERED. Después de MERCHANT_STATUS_CONFLICT y de
-     * DESCRIPTOR_REJECTED empieza otro status (DESCRIPTOR_REJECTED vuelve a cerrar el bloque 422
-     * desde la 1.6.1, sin ALIAS_UNAVAILABLE); después de MERCHANT_NOT_FOUND va, desde la 1.6.0, el
-     * de las cuentas dedicadas, que cierra ahora ese bloque
-     * (testTheDedicatedAccountCodeClosesItsBlock).
+     * justo después de TAX_ID_NOT_REGISTERED. Después de MERCHANT_STATUS_CONFLICT empieza otro
+     * status; después de los otros dos van, desde la 1.6.0, los de las cuentas dedicadas, que
+     * cierran ahora esos bloques (testTheDedicatedAccountCodesCloseTheirBlock).
      */
     public function testTheMerchantCodesGoWhereTheApiPutsThem(): void
     {
@@ -212,7 +209,7 @@ final class ErrorsTest extends TestCase
         $then = [
             'MERCHANT_NOT_FOUND' => 'DEDICATED_ACCOUNT_NOT_FOUND',
             'MERCHANT_STATUS_CONFLICT' => 'REQUEST_TOO_LARGE',
-            'DESCRIPTOR_REJECTED' => 'RATE_LIMITED',
+            'DESCRIPTOR_REJECTED' => 'ALIAS_UNAVAILABLE',
         ];
         foreach ($next as $before => $code) {
             $index = array_search($before, $codes, true);
@@ -220,41 +217,40 @@ final class ErrorsTest extends TestCase
             self::assertSame($code, $codes[$index + 1] ?? null);
             self::assertSame($then[$code], $codes[$index + 2] ?? null);
         }
-        foreach (['MERCHANT_STATUS_CONFLICT', 'DESCRIPTOR_REJECTED'] as $code) {
-            self::assertNotSame(
-                $statuses[$code],
-                $statuses[$then[$code]],
-                "{$code} cierra su bloque",
-            );
-        }
+        self::assertNotSame(
+            $statuses['MERCHANT_STATUS_CONFLICT'],
+            $statuses['REQUEST_TOO_LARGE'],
+            'MERCHANT_STATUS_CONFLICT cierra su bloque',
+        );
     }
 
     /**
-     * El de las cuentas dedicadas va donde lo pone la API (publicapi/errors.py), al final del
-     * bloque 404: DEDICATED_ACCOUNT_NOT_FOUND justo después de MERCHANT_NOT_FOUND, y después
-     * empieza otro status. ALIAS_UNAVAILABLE, el 422 de la 1.6.0, salió del catálogo en la 1.6.1
-     * (el alias ya no se elige): si llegara, sería un código que el SDK no conoce, y su clase
-     * saldría del status, como la de cualquier otro.
+     * Los 2 de las cuentas dedicadas van donde los pone la API (publicapi/errors.py), cada uno al
+     * final de su bloque de HTTP: DEDICATED_ACCOUNT_NOT_FOUND (404) justo después de
+     * MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE (422) justo después de DESCRIPTOR_REJECTED, y después
+     * de cada uno empieza otro status.
      */
-    public function testTheDedicatedAccountCodeClosesItsBlock(): void
+    public function testTheDedicatedAccountCodesCloseTheirBlock(): void
     {
         $codes = array_column(self::CATALOG, 0);
         $statuses = array_column(self::CATALOG, 1, 0);
-        $index = array_search('MERCHANT_NOT_FOUND', $codes, true);
-        self::assertIsInt($index);
-        self::assertSame('DEDICATED_ACCOUNT_NOT_FOUND', $codes[$index + 1] ?? null);
-        self::assertSame(404, $statuses['DEDICATED_ACCOUNT_NOT_FOUND']);
-        $after = $codes[$index + 2] ?? null;
-        self::assertIsString($after);
-        self::assertNotSame(404, $statuses[$after], 'DEDICATED_ACCOUNT_NOT_FOUND cierra su bloque');
-
-        self::assertNotContains('ALIAS_UNAVAILABLE', $codes);
-        $error = self::makeError(
-            422,
-            ['error' => ['code' => 'ALIAS_UNAVAILABLE', 'message' => 'x', 'data' => null]],
+        $next = [
+            'MERCHANT_NOT_FOUND' => 'DEDICATED_ACCOUNT_NOT_FOUND',
+            'DESCRIPTOR_REJECTED' => 'ALIAS_UNAVAILABLE',
+        ];
+        foreach ($next as $before => $code) {
+            $index = array_search($before, $codes, true);
+            self::assertIsInt($index);
+            self::assertSame($code, $codes[$index + 1] ?? null);
+            self::assertSame($statuses[$before], $statuses[$code]);
+            $after = $codes[$index + 2] ?? null;
+            self::assertIsString($after);
+            self::assertNotSame($statuses[$code], $statuses[$after], "{$code} cierra su bloque");
+        }
+        self::assertSame(
+            [404, 422],
+            [$statuses['DEDICATED_ACCOUNT_NOT_FOUND'], $statuses['ALIAS_UNAVAILABLE']],
         );
-        self::assertSame(UnprocessableEntityException::class, $error::class);
-        self::assertSame('ALIAS_UNAVAILABLE', $error->getErrorCode());
     }
 
     /**
@@ -842,9 +838,9 @@ final class ErrorsTest extends TestCase
     }
 
     /**
-     * El código de las cuentas dedicadas, con el mensaje exacto de la API (publicapi/errors.py):
-     * DEDICATED_ACCOUNT_NOT_FOUND, sin data (también un CVU que no tiene 22 dígitos).
-     * ALIAS_UNAVAILABLE salió en la 1.6.1 (testTheDedicatedAccountCodeClosesItsBlock).
+     * Los 2 códigos de las cuentas dedicadas, con el mensaje exacto de la API
+     * (publicapi/errors.py): DEDICATED_ACCOUNT_NOT_FOUND sin data (también un CVU que no tiene 22
+     * dígitos) y ALIAS_UNAVAILABLE con data.field en alias (el alias pedido no está disponible).
      *
      * @return iterable<string, array{
      *     int,
@@ -862,6 +858,13 @@ final class ErrorsTest extends TestCase
             'No encontramos esa cuenta dedicada.',
             null,
             NotFoundException::class,
+        ];
+        yield 'ALIAS_UNAVAILABLE' => [
+            422,
+            'ALIAS_UNAVAILABLE',
+            'Ese alias no está disponible. Probá con otro.',
+            ['field' => 'alias'],
+            UnprocessableEntityException::class,
         ];
     }
 

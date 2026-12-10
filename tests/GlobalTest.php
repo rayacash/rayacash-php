@@ -734,8 +734,7 @@ final class GlobalTest extends TestCase
     /**
      * Las cuentas dedicadas con el estilo global y la clave secreta: DedicatedAccount::create() y
      * retrieve(), y por CVU closeByCvu() (DedicatedAccount.close(cvu) en Python y Node: PHP no
-     * deja tener un close() estático y otro de instancia, y una cuenta dedicada no tiene id). El
-     * alias no se elige (desde la 1.6.1): create() con 'alias' falla antes de mandar nada.
+     * deja tener un close() estático y otro de instancia, y una cuenta dedicada no tiene id).
      */
     public function testDedicatedAccountEndpointsWithTheGlobalStyle(): void
     {
@@ -760,20 +759,6 @@ final class GlobalTest extends TestCase
         $api->add(201, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
         self::assertNull(DedicatedAccount::create()->amount);
         self::assertSame('{}', $api->last()->body);
-        // El alias no se elige (desde la 1.6.1): pasarlo falla antes de mandar nada, como con el
-        // cliente (también en null).
-        foreach (['socio.8812', null] as $alias) {
-            $error = self::thrown(static fn() => DedicatedAccount::create(['alias' => $alias]));
-            self::assertSame(
-                [
-                    \TypeError::class,
-                    'dedicatedAccounts->create no acepta "alias": los parámetros son amount, '
-                        . 'single_use, description, external_reference y metadata.',
-                ],
-                [$error::class, $error->getMessage()],
-            );
-        }
-        self::assertCount(2, $api->requests);
 
         $api->add(200, Fixtures::DEDICATED_ACCOUNT);
         $dedicatedAccount = DedicatedAccount::retrieve(Fixtures::DEDICATED_ACCOUNT_CVU);

@@ -12,8 +12,7 @@ declare(strict_types=1);
 // - la idempotency_key entre los parámetros, en un GET o en camelCase (los dos @ts-expect-error
 //   de Node que no tienen par): las formas de array de PHPStan aceptan claves de más;
 // - una opción desconocida de RayaClient, o un parámetro que no es de la API (como gender en
-//   psp->customers->create o alias en dedicatedAccounts->create, que ya no existen), por lo
-//   mismo;
+//   psp->customers->create, que ya no existe), por lo mismo;
 // - los argumentos de más, como retrieve($id, [], $opciones): func_num_args() vuelve variádicos
 //   a esos métodos para PHPStan;
 // - un bool en RayaCash::setTimeout() o setMaxNetworkRetries(), y un float (1.5) en

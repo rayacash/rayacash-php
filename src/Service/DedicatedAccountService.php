@@ -34,10 +34,9 @@ class DedicatedAccountService
 {
     private const PATH = '/v1/dedicated_accounts';
 
-    // El espejo de la API (publicapi/dedicated_params.py): en este orden viaja el body. Sin alias
-    // (desde la 1.6.1): lo genera siempre la API, y pasarlo falla acá, como cualquier clave
-    // desconocida.
+    // El espejo de la API (publicapi/dedicated_params.py): en este orden viaja el body.
     private const CREATE_PARAMS = [
+        'alias',
         'amount',
         'single_use',
         'description',
@@ -50,9 +49,9 @@ class DedicatedAccountService
 
     /**
      * Crea una cuenta dedicada (POST /v1/dedicated_accounts): un CVU nuevo, que nunca usó nadie,
-     * solo para esta cuenta, con su alias. El alias lo generamos nosotros: no se puede elegir. Si
-     * no lo pudimos registrar, alias queda en null y le mostrás solo el CVU. Vuelve active (HTTP
-     * 201). Puede tardar hasta 45 s (el timeout por defecto, 65 s, alcanza).
+     * solo para esta cuenta, con su alias (el que pediste o uno que generamos; si no pediste uno
+     * y no lo pudimos registrar, alias queda en null). Vuelve active (HTTP 201). Puede tardar
+     * hasta 45 s (el timeout por defecto, 65 s, alcanza).
      *
      * Con amount, la cuenta acepta solo transferencias por exactamente ese monto: una por otro
      * monto (más o menos) se la devolvemos a quien la hizo. Sin amount (o en null), acepta
@@ -66,24 +65,26 @@ class DedicatedAccountService
      * (account_closed). Sin single_use (o en false o null), no se cierra sola: sigue aceptando
      * las que cumplen sus reglas (como amount) hasta que se cierra.
      *
-     * Si no pudimos crearla, ApiException con getErrorCode() === 'BANK_UNAVAILABLE' y
-     * getRetryAfter() en 120: el SDK no reintenta solo y no se creó nada (reintentar más tarde,
-     * también con la misma idempotency_key, es un intento nuevo). En cambio, si no te llegó la
-     * respuesta (ApiConnectionException) o da ApiException con getErrorCode() ===
-     * 'INTERNAL_ERROR', la cuenta pudo haberse creado: reintentá con la misma idempotency_key,
-     * nunca con otra, y si se creó te la devolvemos. Cada alta que intentás, también las que no
-     * se crearon, suma a un tope por día: al llegar, RateLimitException con getData()['limit']
-     * === 'daily' y getRetryAfter(). Creá de a una: varias a la vez pueden dar ApiException con
-     * getErrorCode() === 'TEMPORARILY_UNAVAILABLE' y su Retry-After. Sin tu negocio configurado
-     * en Configuración › Negocio, PermissionDeniedException con getErrorCode() ===
-     * 'MERCHANT_NOT_CONFIGURED'.
+     * Si pediste un alias que no está disponible, da UnprocessableEntityException con
+     * getErrorCode() === 'ALIAS_UNAVAILABLE' (y alias en getData()['field']): no se creó nada,
+     * probá con otro. Si no pudimos crearla, ApiException con getErrorCode() ===
+     * 'BANK_UNAVAILABLE' y getRetryAfter() en 120: el SDK no reintenta solo y no se creó nada
+     * (reintentar más tarde, también con la misma idempotency_key, es un intento nuevo). En
+     * cambio, si no te llegó la respuesta (ApiConnectionException) o da ApiException con
+     * getErrorCode() === 'INTERNAL_ERROR', la cuenta pudo haberse creado: reintentá con la misma
+     * idempotency_key, nunca con otra, y si se creó te la devolvemos. Cada alta que intentás,
+     * también las que no se crearon, suma a un tope por día: al llegar, RateLimitException con
+     * getData()['limit'] === 'daily' y getRetryAfter(). Creá de a una: varias a la vez pueden dar
+     * ApiException con getErrorCode() === 'TEMPORARILY_UNAVAILABLE' y su Retry-After. Sin tu
+     * negocio configurado en Configuración › Negocio, PermissionDeniedException con
+     * getErrorCode() === 'MERCHANT_NOT_CONFIGURED'.
      *
      * Antes de mandar nada fallan, con \TypeError, un parámetro que no es de la API, una metadata
      * que no es un array asociativo (o un stdClass) y un amount de un tipo que no es un monto (un
      * bool, un array); y con \ValueError, un amount en texto que no es un número (como
-     * '45.000,50') o un float no finito. Que single_use sea true o false, los largos, los valores
-     * de la metadata y los montos los valida la API (PARAMETER_INVALID, con el campo en
-     * getParam()).
+     * '45.000,50') o un float no finito. El formato del alias, que single_use sea true o false,
+     * los largos, los valores de la metadata y los montos los valida la API (PARAMETER_INVALID,
+     * con el campo en getParam()).
      *
      * La idempotency_key es opcional pero recomendada: guardala con tu cliente antes de llamar y
      * reusala si reintentás. Cada cuenta nueva lleva su propia clave: con otros parámetros, la
@@ -91,17 +92,20 @@ class DedicatedAccountService
      * protege los reintentos de esta llamada.
      *
      * @param array{
+     *     alias?: string|null,
      *     amount?: int|float|string|\Stringable|null,
      *     single_use?: bool|null,
      *     description?: string|null,
      *     external_reference?: string|null,
      *     metadata?: array<string, string>|\stdClass|null,
-     * } $params Todos opcionales. amount, el monto que acepta, en pesos con hasta 2 decimales (sin
-     *     él, o en null, cualquier monto); single_use, true para que acepte una sola transferencia
-     *     (sin él, no se cierra sola); description, hasta 255 caracteres; external_reference, tu
-     *     identificador (el de tu cliente); metadata, hasta 20 pares de texto. description,
-     *     external_reference y metadata vuelven en la cuenta (y los dos últimos, en los eventos de
-     *     sus transferencias).
+     * } $params Todos opcionales. alias, el del CVU: de 6 a 20 caracteres (letras sin tildes ni ñ,
+     *     números, punto o guion), empieza y termina con una letra o un número, y lo guardamos en
+     *     minúsculas (sin él, generamos uno); amount, el monto que acepta, en pesos con hasta 2
+     *     decimales (sin él, o en null, cualquier monto); single_use, true para que acepte una
+     *     sola transferencia (sin él, no se cierra sola); description, hasta 255 caracteres;
+     *     external_reference, tu identificador (el de tu cliente); metadata, hasta 20 pares de
+     *     texto. description, external_reference y metadata vuelven en la cuenta (y los dos
+     *     últimos, en los eventos de sus transferencias).
      * @param array{
      *     idempotency_key?: string|null,
      *     api_key?: string|null,
@@ -126,6 +130,7 @@ class DedicatedAccountService
         // si vino (sin él, la cuenta acepta cualquier monto).
         $amount = $values['amount'] ?? null;
         $body = [
+            'alias' => $values['alias'] ?? null,
             'amount' => $amount === null ? null : Encoding::canonicalAmount($amount),
             // Tal cual vino: false también viaja (para la API es lo mismo que no mandarlo).
             'single_use' => $values['single_use'] ?? null,

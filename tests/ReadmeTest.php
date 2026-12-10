@@ -157,24 +157,8 @@ final class ReadmeTest extends TestCase
         'DESCRIPTOR_REJECTED',
     ];
 
-    /**
-     * El código de las cuentas dedicadas: va en «Errores» y en «Cuentas dedicadas». El otro de la
-     * 1.6.0, ALIAS_UNAVAILABLE, salió en la 1.6.1: ver DEDICATED_ACCOUNT_CHOSEN_ALIAS.
-     */
-    private const DEDICATED_ACCOUNT_CODES = ['DEDICATED_ACCOUNT_NOT_FOUND'];
-
-    /**
-     * Lo que ofrecía elegir el alias de una cuenta dedicada hasta la 1.6.0, y desde la 1.6.1 ya no
-     * puede aparecer: un 'alias' entre los parámetros (también en las formas de PHPStan), sus
-     * reglas, el alias que pediste o que elijas y ALIAS_UNAVAILABLE.
-     */
-    private const DEDICATED_ACCOUNT_CHOSEN_ALIAS = [
-        "/'alias'\\s*=>/",
-        '/\balias\?:/',
-        '/ALIAS_UNAVAILABLE/',
-        '/6 a 20 caracteres/',
-        '/pediste|que elijas/iu',
-    ];
+    /** Los 2 códigos de las cuentas dedicadas: van en «Errores» y en «Cuentas dedicadas». */
+    private const DEDICATED_ACCOUNT_CODES = ['DEDICATED_ACCOUNT_NOT_FOUND', 'ALIAS_UNAVAILABLE'];
 
     /** Los 4 eventos de las cuentas dedicadas: van en «Webhooks» y en «Cuentas dedicadas». */
     private const DEDICATED_ACCOUNT_EVENTS = [
@@ -625,12 +609,11 @@ final class ReadmeTest extends TestCase
      * «Cuentas dedicadas», justo después de «Merchants» (antes de «Raya Connect»): el índice, el
      * link a la referencia, desde qué versión existe, el flujo en orden (crear, el webhook de lo
      * que llega, consultar y cerrar), API_NOT_ENABLED solo entre sus errores (nunca cómo se
-     * habilitan ni un «piloto»), lo que tarda y lo que no se reintenta, el monto fijo, que el
-     * alias lo generamos nosotros (y qué hacer si es null), que cerrar es definitivo, que no hay
-     * listado, ninguna nota de datos personales, ningún precio y una clave por alta en el
-     * ejemplo; el código en «Errores», los 4 eventos en «Webhooks», create y close en
-     * «Idempotencia», que todavía no están en el sandbox, solo payer (quien transfiere) en
-     * «Seguridad» y su ítem, el último, en «Antes de empezar», sin API_NOT_ENABLED.
+     * habilitan ni un «piloto»), lo que tarda y lo que no se reintenta, el monto fijo, que cerrar
+     * es definitivo, que no hay listado, ninguna nota de datos personales, ningún precio y una
+     * clave por alta en el ejemplo; los 2 códigos en «Errores», los 4 eventos en «Webhooks»,
+     * create y close en «Idempotencia», que todavía no están en el sandbox, solo payer (quien
+     * transfiere) en «Seguridad» y su ítem, el último, en «Antes de empezar», sin API_NOT_ENABLED.
      */
     public function testTheDedicatedAccountsSectionTellsTheFlowTheErrorsAndTheEvents(): void
     {
@@ -671,10 +654,8 @@ final class ReadmeTest extends TestCase
         foreach (
             [
                 'Puede tardar hasta 45 s',
-                'El alias lo generamos nosotros: no se puede elegir. Si no lo pudimos registrar, '
-                    . '`alias` es `null` y le mostrás solo el CVU.',
-                '`alias` (lo generamos nosotros; `null` si no lo pudimos registrar)',
                 '`$e->getRetryAfter()` en 120: el SDK no lo reintenta solo y no se creó nada',
+                "`getErrorCode() === 'ALIAS_UNAVAILABLE'`",
                 "`\$e->getData()['limit'] === 'daily'`",
                 "`getErrorCode() === 'TEMPORARILY_UNAVAILABLE'`",
                 "`getErrorCode() === 'MERCHANT_NOT_CONFIGURED'`",
@@ -693,7 +674,7 @@ final class ReadmeTest extends TestCase
         }
         // API_NOT_ENABLED, solo entre los errores y con el texto de la referencia: nunca cómo se
         // habilitan (testTheDedicatedAccountsTextsNeverTellHowTheyAreEnabled) ni un «piloto».
-        preg_match('/^- \*\*El error nuevo\*\*.*$/mu', $section, $errorsLine);
+        preg_match('/^- \*\*Los errores nuevos\*\*.*$/mu', $section, $errorsLine);
         self::assertStringContainsString(
             'Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, cada llamada da '
                 . "`PermissionDeniedException` con `getErrorCode() === 'API_NOT_ENABLED'`: "
@@ -706,19 +687,13 @@ final class ReadmeTest extends TestCase
         // emiten los CVUs.
         self::assertStringNotContainsStringIgnoringCase('datos personales', $section);
         self::assertDoesNotMatchRegularExpression('/\$\s?\d/', $section);
-        // El ejemplo crea la cuenta con amount, en $dedicatedAccount ($account es de quien
-        // integra: está en FOREIGN), y la de otro cliente sin amount (cualquier monto). Ninguna
-        // con alias: lo generamos nosotros.
+        // El ejemplo crea la cuenta con amount y sin alias, en $dedicatedAccount ($account es
+        // de quien integra: está en FOREIGN).
         preg_match_all('/^```php\n(.*?)^```$/ms', $section, $blocks);
         self::assertCount(2, $blocks[1]);
         self::assertStringContainsString(
             "\$dedicatedAccount = \$client->dedicatedAccounts->create(\n    [\n"
                 . "        'amount' => 45000,\n",
-            $blocks[1][0],
-        );
-        self::assertStringContainsString(
-            "\$otherAccount = \$client->dedicatedAccounts->create(\n"
-                . "    ['external_reference' => 'cliente-9031'],\n",
             $blocks[1][0],
         );
         self::assertDoesNotMatchRegularExpression('/\$account\b/', $section);
@@ -797,9 +772,9 @@ final class ReadmeTest extends TestCase
 
     /**
      * Las cuentas dedicadas se cuentan sin el caso de uso de nadie: ni su sección del README, ni su
-     * bloque de la 1.6.0 ni la sección de la 1.6.1 en el CHANGELOG, ni su ejemplo, ni sus archivos
-     * de src/ usan las palabras de DEDICATED_ACCOUNT_BANNED. Solo esos textos: los de otras
-     * funciones no se miran.
+     * bloque de la 1.6.0 ni las secciones de la 1.6.1 y la 1.6.2 en el CHANGELOG, ni su ejemplo,
+     * ni sus archivos de src/ usan las palabras de DEDICATED_ACCOUNT_BANNED. Solo esos textos: los
+     * de otras funciones no se miran.
      */
     public function testTheDedicatedAccountsTextsNeverNameAUseCase(): void
     {
@@ -823,9 +798,10 @@ final class ReadmeTest extends TestCase
 
     /**
      * Las cuentas dedicadas nunca cuentan cómo se habilitan: ni su sección del README, ni su bloque
-     * de la 1.6.0 ni la sección de la 1.6.1 en el CHANGELOG, ni su ejemplo, ni sus archivos de src/
-     * usan las frases de DEDICATED_ACCOUNT_ENABLEMENT (ni «piloto»), con mayúsculas o sin ellas. Si
-     * tu cuenta todavía no las tiene, API_NOT_ENABLED va solo entre los errores de la sección.
+     * de la 1.6.0 ni las secciones de la 1.6.1 y la 1.6.2 en el CHANGELOG, ni su ejemplo, ni sus
+     * archivos de src/ usan las frases de DEDICATED_ACCOUNT_ENABLEMENT (ni «piloto»), con
+     * mayúsculas o sin ellas. Si tu cuenta todavía no las tiene, API_NOT_ENABLED va solo entre los
+     * errores de la sección.
      */
     public function testTheDedicatedAccountsTextsNeverTellHowTheyAreEnabled(): void
     {
@@ -851,38 +827,9 @@ final class ReadmeTest extends TestCase
     }
 
     /**
-     * Desde la 1.6.1, el alias de una cuenta dedicada no se elige: lo generamos nosotros (la API
-     * responde PARAMETER_UNKNOWN si viene, y ALIAS_UNAVAILABLE salió del catálogo). Ni su sección
-     * del README, ni «Errores», ni su ejemplo, ni sus archivos de src/ (tampoco las formas de
-     * PHPStan de los dos create()) lo ofrecen: nada de DEDICATED_ACCOUNT_CHOSEN_ALIAS, sin los
-     * cortes de línea de los docblocks. El bloque de la 1.6.0 del CHANGELOG ya se publicó, y la
-     * sección de la 1.6.1 cuenta el cambio (testTheChangelogTellsTheAliasIsNoLongerChosen).
-     */
-    public function testTheDedicatedAccountsTextsNeverOfferToChooseTheAlias(): void
-    {
-        // Las reglas atrapan lo que ofrecía la 1.6.0.
-        $old = "create(['alias' => \$alias]), alias?: string|null, el alias que Pediste (de 6 a 20 "
-            . 'caracteres) o el que elijas, ALIAS_UNAVAILABLE';
-        foreach (self::DEDICATED_ACCOUNT_CHOSEN_ALIAS as $pattern) {
-            self::assertMatchesRegularExpression($pattern, $old);
-        }
-        $texts = [
-            'README.md › Errores' => self::section(self::readme(), 'Errores'),
-            ...self::dedicatedAccountTexts(),
-        ];
-        unset($texts['CHANGELOG.md › 1.6.0 › Cuentas dedicadas'], $texts['CHANGELOG.md › 1.6.1']);
-        foreach ($texts as $where => $text) {
-            $flat = (string) preg_replace('/\s*\n\s*(\*\s+|\/\/\s*)?/', ' ', $text);
-            foreach (self::DEDICATED_ACCOUNT_CHOSEN_ALIAS as $pattern) {
-                self::assertDoesNotMatchRegularExpression($pattern, $flat, $where);
-            }
-        }
-    }
-
-    /**
      * El bloque de las cuentas dedicadas en el CHANGELOG: en la sección de la 1.6.0, con los 3
-     * endpoints, los 4 eventos, los 2 códigos de entonces (ALIAS_UNAVAILABLE salió en la 1.6.1,
-     * pero esa sección ya se publicó) y lo que PHP hace distinto (DedicatedAccount::closeByCvu()).
+     * endpoints, los 4 eventos, los 2 códigos y lo que PHP hace distinto
+     * (DedicatedAccount::closeByCvu()).
      */
     public function testTheChangelogTellsTheDedicatedAccounts(): void
     {
@@ -901,8 +848,7 @@ final class ReadmeTest extends TestCase
                 'POST /v1/dedicated_accounts/:cvu/close`',
                 '`DedicatedAccount::closeByCvu($cvu)`',
                 '`examples/cuentas-dedicadas.php`',
-                'DEDICATED_ACCOUNT_NOT_FOUND',
-                'ALIAS_UNAVAILABLE',
+                ...self::DEDICATED_ACCOUNT_CODES,
                 ...self::DEDICATED_ACCOUNT_EVENTS,
             ] as $text
         ) {
@@ -917,22 +863,19 @@ final class ReadmeTest extends TestCase
      * single_use, y llegan transfer_received y closed, en cualquier orden); las que no aceptamos
      * no la usan, las que llegan después se devuelven, de dos a la vez aceptamos una y se puede
      * cerrar antes; closed_by con su valor nuevo y el campo en la cuenta. Y lo mismo en el bloque
-     * de la 1.6.0 del CHANGELOG.
+     * de la 1.6.0 del CHANGELOG, con el orden del body en las secciones de la 1.6.1 (sin alias) y
+     * de la 1.6.2 (con alias otra vez).
      */
     public function testTheDedicatedAccountsSectionTellsTheSingleUseAccounts(): void
     {
         $section = self::section(self::readme(), 'Cuentas dedicadas');
         // Los parámetros de create, en el orden de la API: single_use entre amount y description.
-        // El primero es amount: alias no es un parámetro desde la 1.6.1 (lo generamos nosotros).
         preg_match('/^- \*\*`create` recibe\*\*.*$/mu', $section, $line);
         $receives = $line[0] ?? '';
-        self::assertStringStartsWith(
-            '- **`create` recibe**, en este orden y todos opcionales: `amount` (',
-            $receives,
-        );
         $position = 0;
         foreach (
             [
+                '`alias` (',
                 '`amount` (',
                 '`single_use` (',
                 '`description`',
@@ -970,8 +913,6 @@ final class ReadmeTest extends TestCase
         ) {
             self::assertStringContainsString($text, $section, $text);
         }
-        // El bloque de la 1.6.0, como salió (con el alias de entonces entre los parámetros), y el
-        // orden de hoy, sin alias, en la 1.6.1.
         $block = self::changelogDedicatedAccounts();
         foreach (
             [
@@ -986,26 +927,35 @@ final class ReadmeTest extends TestCase
         ) {
             self::assertStringContainsString($text, $block, $text);
         }
-        self::assertStringContainsString(
-            'El body viaja en el orden de la API: `amount`, `single_use`, `description`, '
-                . '`external_reference` y `metadata`.',
-            self::changelogSection('1.6.1'),
-        );
+        // El orden del body en las secciones de después: sin alias en la 1.6.1, como salió, y con
+        // alias primero otra vez en la 1.6.2, como en la 1.6.0.
+        foreach (
+            [
+                '1.6.1' => '`amount`, `single_use`, `description`, `external_reference` y '
+                    . '`metadata`.',
+                '1.6.2' => '`alias`, `amount`, `single_use`, `description`, `external_reference` y '
+                    . '`metadata`.',
+            ] as $version => $order
+        ) {
+            self::assertStringContainsString(
+                "El body viaja en el orden de la API: {$order}",
+                self::changelogSection($version),
+                $version,
+            );
+        }
     }
 
     /**
-     * La sección de la 1.6.1 en el CHANGELOG, la primera, justo antes de la de la 1.6.0: el alias
-     * de una cuenta dedicada ya no se elige. Lo que hace la API (PARAMETER_UNKNOWN, sin
-     * ALIAS_UNAVAILABLE), lo que hace el SDK con 'alias' (\TypeError antes de mandar nada, también
-     * en null, en los dos estilos), que $dedicatedAccount->alias no cambia, el catálogo en 69
-     * códigos, el README y el ejemplo, y por qué no espera a la 2.0.0. Con los nombres de PHP:
+     * La sección de la 1.6.1 en el CHANGELOG, como salió: el alias de una cuenta dedicada ya no se
+     * elegía (la 1.6.2 lo devolvió; el orden de las secciones lo mira
+     * testTheChangelogTellsTheAliasIsBack). Lo que hacía la API (PARAMETER_UNKNOWN, sin
+     * ALIAS_UNAVAILABLE), lo que hacía el SDK con 'alias' (\TypeError antes de mandar nada, también
+     * en null, en los dos estilos), que $dedicatedAccount->alias no cambiaba, el catálogo en 69
+     * códigos, el README y el ejemplo, y por qué no esperó a la 2.0.0. Con los nombres de PHP:
      * $dedicatedAccount, no $account (que en los ejemplos es de quien integra).
      */
     public function testTheChangelogTellsTheAliasIsNoLongerChosen(): void
     {
-        $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
-        preg_match_all('/^## (\S+)$/m', $changelog, $versions);
-        self::assertSame(['1.6.1', '1.6.0'], array_slice($versions[1], 0, 2));
         $section = self::changelogSection('1.6.1');
         self::assertStringStartsWith(
             "## 1.6.1\n\nCuentas dedicadas: el alias ya no se elige. La API dejó de aceptar "
@@ -1027,6 +977,48 @@ final class ReadmeTest extends TestCase
                 '«Cuentas dedicadas» y «Errores» sin el alias elegido, y lo mismo en '
                     . '`examples/cuentas-dedicadas.php`.',
                 'por eso va en una versión de corrección y no espera a la 2.0.0.',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        self::assertDoesNotMatchRegularExpression('/\$account\b/', $section);
+    }
+
+    /**
+     * La sección de la 1.6.2 en el CHANGELOG, la primera, justo antes de la de la 1.6.1: vuelve el
+     * alias elegido de una cuenta dedicada y todo queda como en la 1.6.0. Que la API lo vuelve a
+     * aceptar, que los dos create() vuelven a recibir 'alias' (string|null, con sus reglas; sin
+     * él o en null, lo generamos nosotros), ALIAS_UNAVAILABLE de vuelta, con su clase y alias en
+     * data.field, el catálogo otra vez en 70 códigos, el README y el ejemplo como en la 1.6.0, y
+     * que el código que no pasa 'alias' sigue igual. Con los nombres de PHP: $client y $params,
+     * no $account (que en los ejemplos es de quien integra).
+     */
+    public function testTheChangelogTellsTheAliasIsBack(): void
+    {
+        $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
+        preg_match_all('/^## (\S+)$/m', $changelog, $versions);
+        self::assertSame(['1.6.2', '1.6.1', '1.6.0'], array_slice($versions[1], 0, 3));
+        $section = self::changelogSection('1.6.2');
+        self::assertStringStartsWith(
+            "## 1.6.2\n\nCuentas dedicadas: vuelve el alias elegido. La 1.6.1 sacó `alias` de "
+                . 'crear una cuenta dedicada, pero la API lo vuelve a aceptar',
+            $section,
+        );
+        foreach (
+            [
+                'así que esta versión lo devuelve: todo queda como en la 1.6.0.',
+                'Como `rayacash` 1.6.2 para Python y Node.js.',
+                '`$client->dedicatedAccounts->create()` y `DedicatedAccount::create()` vuelven a '
+                    . "recibir `'alias'` en `\$params` (`string|null`)",
+                'de 6 a 20 caracteres (letras sin tildes ni ñ, números, punto o guion), que '
+                    . 'empieza y termina con una letra o un número.',
+                'Sin él (o en `null`, que no viaja), lo generamos nosotros.',
+                '- Errores: vuelve `ALIAS_UNAVAILABLE` (`UnprocessableEntityException`, con '
+                    . "`alias` en `getData()['field']`)",
+                'El catálogo vuelve a 70 códigos.',
+                '- README: «Cuentas dedicadas» y «Errores» como en la 1.6.0, y lo mismo en '
+                    . '`examples/cuentas-dedicadas.php`.',
+                "- El código que no pasa `'alias'` sigue igual que con la 1.6.1.",
             ] as $text
         ) {
             self::assertStringContainsString($text, $section, $text);
@@ -1514,8 +1506,8 @@ final class ReadmeTest extends TestCase
     /**
      * El bloque de las cuentas dedicadas de la 1.6.0 en el CHANGELOG: su párrafo («Cuentas
      * dedicadas: …») y su lista, hasta la primera línea en blanco después de ella. Lo demás de la
-     * sección (lo de otras funciones) no es parte. Se busca desde «## 1.6.0»: la sección de la
-     * 1.6.1, más arriba, también empieza con «Cuentas dedicadas: ».
+     * sección (lo de otras funciones) no es parte. Se busca desde «## 1.6.0»: las secciones de la
+     * 1.6.1 y la 1.6.2, más arriba, también empiezan con «Cuentas dedicadas: ».
      */
     private static function changelogDedicatedAccounts(): string
     {
@@ -1532,7 +1524,8 @@ final class ReadmeTest extends TestCase
 
     /**
      * Los textos de las cuentas dedicadas, por dónde están: su sección del README, su bloque de la
-     * 1.6.0 y la sección de la 1.6.1 en el CHANGELOG, su ejemplo y sus archivos de src/.
+     * 1.6.0 y las secciones de la 1.6.1 y la 1.6.2 en el CHANGELOG, su ejemplo y sus archivos de
+     * src/.
      *
      * @return array<string, string>
      */
@@ -1542,6 +1535,7 @@ final class ReadmeTest extends TestCase
             'README.md › Cuentas dedicadas' => self::section(self::readme(), 'Cuentas dedicadas'),
             'CHANGELOG.md › 1.6.0 › Cuentas dedicadas' => self::changelogDedicatedAccounts(),
             'CHANGELOG.md › 1.6.1' => self::changelogSection('1.6.1'),
+            'CHANGELOG.md › 1.6.2' => self::changelogSection('1.6.2'),
         ];
         foreach (
             [

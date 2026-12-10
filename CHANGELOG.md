@@ -2,6 +2,15 @@
 
 Los cambios de cada versión de `rayacash/rayacash-php` publicada en [Packagist](https://packagist.org/packages/rayacash/rayacash-php). Sigue [semver](https://semver.org/lang/es/): los cambios incompatibles solo llegan en una versión mayor (`2.0.0`), y los anotamos acá.
 
+## 1.6.2
+
+Cuentas dedicadas: vuelve el alias elegido. La 1.6.1 sacó `alias` de crear una cuenta dedicada, pero la API lo vuelve a aceptar, así que esta versión lo devuelve: todo queda como en la 1.6.0. Como `rayacash` 1.6.2 para Python y Node.js.
+
+- `$client->dedicatedAccounts->create()` y `DedicatedAccount::create()` vuelven a recibir `'alias'` en `$params` (`string|null`): el alias que querés para el CVU, de 6 a 20 caracteres (letras sin tildes ni ñ, números, punto o guion), que empieza y termina con una letra o un número. Sin él (o en `null`, que no viaja), lo generamos nosotros. El body viaja en el orden de la API: `alias`, `amount`, `single_use`, `description`, `external_reference` y `metadata`.
+- Errores: vuelve `ALIAS_UNAVAILABLE` (`UnprocessableEntityException`, con `alias` en `getData()['field']`): el alias que pediste no está disponible, probá con otro. El catálogo vuelve a 70 códigos.
+- README: «Cuentas dedicadas» y «Errores» como en la 1.6.0, y lo mismo en `examples/cuentas-dedicadas.php`.
+- El código que no pasa `'alias'` sigue igual que con la 1.6.1.
+
 ## 1.6.1
 
 Cuentas dedicadas: el alias ya no se elige. La API dejó de aceptar `alias` al crear una cuenta dedicada: lo generamos siempre nosotros, y si viene responde `InvalidRequestException` con `getErrorCode() === 'PARAMETER_UNKNOWN'`. También dejó de devolver `ALIAS_UNAVAILABLE`. Esta versión saca del SDK lo que la API ya no tiene. Como `rayacash` 1.6.1 para Python y Node.js.

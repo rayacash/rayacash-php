@@ -975,7 +975,7 @@ final class ObjectsTest extends TestCase
             [$closed->status, $closed->closed_at, $closed->closed_by],
         );
         self::assertSame(Fixtures::DEDICATED_ACCOUNT_CLOSED, $closed->toArray());
-        // Sin amount (cualquier monto) y sin alias (lo generamos, pero no lo pudimos registrar).
+        // Sin amount (cualquier monto) y sin alias (no pediste uno y no lo pudimos registrar).
         $any = self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT_ANY_AMOUNT);
         self::assertSame([null, null, []], [$any->alias, $any->amount, $any->metadata]);
         self::assertSame([null, null], [$any->description, $any->external_reference]);
