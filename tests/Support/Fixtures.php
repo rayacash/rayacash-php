@@ -1269,8 +1269,8 @@ final class Fixtures
         'closed_by' => 'account',
     ];
 
-    // Una creada sin parámetros (el body {}): acepta cualquier monto, y sin alias (el alias lo
-    // generamos nosotros, y a esta no lo pudimos registrar), sin textos y con la metadata vacía.
+    // Una creada sin parámetros (el body {}): acepta cualquier monto, y sin alias (no pediste uno
+    // y no lo pudimos registrar), sin textos y con la metadata vacía.
     public const DEDICATED_ACCOUNT_ANY_AMOUNT = [
         ...self::DEDICATED_ACCOUNT,
         'alias' => null,
