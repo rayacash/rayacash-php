@@ -26,6 +26,7 @@ use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
 use RayaCash\PspTransfer;
 use RayaCash\RayaCash;
+use RayaCash\Reconciliation;
 use RayaCash\Tests\Support\Fixtures;
 use RayaCash\Tests\Support\MockApi;
 use RayaCash\Tests\Support\TestCase;
@@ -934,6 +935,66 @@ final class GlobalTest extends TestCase
     }
 
     /**
+     * Reconciliation::create(), con la clave secreta global: el de $client->reconciliations, sin
+     * Idempotency-Key. Por llamada, la clave de otra cuenta; y lo que no puede andar falla antes
+     * de mandar nada, como con el cliente.
+     */
+    public function testReconciliationWithTheGlobalStyle(): void
+    {
+        $api = $this->globalApi();
+        $api->add(200, Fixtures::RECONCILIATION_RECEIVED_PAYMENT);
+        $reconciliation = Reconciliation::create(
+            ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+        );
+        self::assertSame(Reconciliation::class, $reconciliation::class);
+        self::assertSame(Fixtures::RECONCILIATION_RECEIVED_PAYMENT, $reconciliation->toArray());
+        self::assertSame(
+            Reconciliation\Transfer::class,
+            get_debug_type($reconciliation->transfer),
+        );
+        self::assertSame(
+            ['POST', '/v1/reconciliations', '{"coelsa_id":"M8R2T5W1Z4C7F0H3K6N9PQ"}'],
+            [$api->last()->method, $api->last()->path, $api->last()->body],
+        );
+        self::assertNull($api->last()->header('idempotency-key'));
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+
+        // Con la clave de otra cuenta, por llamada.
+        $api->add(200, Fixtures::RECONCILIATION_NOT_FOUND);
+        $notFound = Reconciliation::create(
+            ['coelsa_id' => 'Z9X8C7V6B5N4M3L2K1J0HG'],
+            ['api_key' => Fixtures::OTHER_KEY],
+        );
+        self::assertSame(Reconciliation::STATUS_NOT_FOUND, $notFound->status);
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $this->lastAuthorization());
+
+        // Sin Idempotency-Key (ni en las opciones ni entre los parámetros), y coelsa_id es un
+        // string: antes de mandar nada.
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => Reconciliation::create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                ['idempotency_key' => 'k'],
+            ),
+            'reconciliations->create no acepta idempotency_key: no lleva Idempotency-Key',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => Reconciliation::create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID, 'idempotency_key' => 'k'],
+            ),
+            'reconciliations->create no acepta idempotency_key entre los parámetros',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => Reconciliation::create([]),
+            'coelsa_id tiene que ser un string con el COELSA ID de la transferencia',
+        );
+        self::assertCount(2, $api->requests);
+    }
+
+    /**
      * De PHP: refundById() es estático, así que aunque lo llames desde un pago
      * ($payment->refundById()) usa el estilo global, no el cliente del pago. Y Payment::refund($id)
      * no reembolsa nada: es un Error del lenguaje (refund() es del pago).
@@ -1579,6 +1640,15 @@ final class GlobalTest extends TestCase
             )->close([], $options),
             '$dedicatedAccount->close recibe 1 argumento (options), no 2: las opciones van en el '
                 . "primero, como ['api_key' => …].",
+        ];
+        yield 'Reconciliation::create' => [
+            static fn(): mixed => Reconciliation::create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                [],
+                $options,
+            ),
+            'Reconciliation::create recibe 2 argumentos (params y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
         ];
     }
 

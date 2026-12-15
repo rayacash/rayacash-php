@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace RayaCash;
 
 /**
- * Una transferencia que llegó al CVU (o al alias) de una de tus cuentas dedicadas. Llega solo en
- * los webhooks dedicated_account.transfer_received (la aceptamos: se suma a tu saldo como un
- * cobro) y dedicated_account.transfer_returned (no la aceptamos y se la devolvimos a quien la
- * hizo: el motivo, en return_reason). No tiene endpoint ni hay un listado: los webhooks son el
- * registro de lo que aceptamos y de lo que devolvemos. El mismo evento puede llegar más de una
- * vez: deduplicá por su id (dat_…). status y return_reason pueden sumar valores: tu código tiene
- * que ignorarlos.
+ * Una transferencia que llegó al CVU (o al alias) de una de tus cuentas dedicadas. Llega en los
+ * webhooks dedicated_account.transfer_received (la aceptamos: se suma a tu saldo como un cobro) y
+ * dedicated_account.transfer_returned (no la aceptamos y se la devolvimos a quien la hizo: el
+ * motivo, en return_reason), y en el listed de una conciliación
+ * ($client->reconciliations->create(), desde la 1.7.0). No tiene un endpoint para leerla por su
+ * id ni hay un listado: los webhooks son el registro de lo que aceptamos y de lo que devolvemos.
+ * El mismo evento puede llegar más de una vez: deduplicá por su id (dat_…). Si alguien te dice
+ * que transfirió a una cuenta dedicada y no tenés su evento, consultala con
+ * $client->reconciliations->create(); si no la encontramos, escribinos a soporte@raya.cash con el
+ * CVU, la fecha y el monto. status y return_reason pueden sumar valores: tu código tiene que
+ * ignorarlos.
  *
  * @property-read string $id dat_ y 24 letras o números: la clave para procesarla una sola vez.
  * @property-read 'dedicated_account.transfer' $object

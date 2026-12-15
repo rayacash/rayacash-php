@@ -27,6 +27,7 @@ use RayaCash\PspDocumentRequest;
 use RayaCash\PspTransfer;
 use RayaCash\RayaCash;
 use RayaCash\RayaObject;
+use RayaCash\Reconciliation;
 use RayaCash\Tests\Support\Fixtures;
 use RayaCash\Tests\Support\MockApi;
 use RayaCash\Tests\Support\TestCase;
@@ -1211,6 +1212,283 @@ final class ObjectsTest extends TestCase
             [Event::TYPE_DEDICATED_ACCOUNT_CLOSED, true, DedicatedAccount::CLOSED_BY_SINGLE_USE],
             [$event->type, $used->single_use, $used->closed_by],
         );
+    }
+
+    /**
+     * Una conciliación: sus 8 campos, siempre y en el orden de la API, en los 7 ejemplos de la
+     * referencia; toArray() y json_encode() dan el JSON de la API, y no tiene id (no se guarda).
+     */
+    public function testReconciliationFieldsInTheOrderOfTheApi(): void
+    {
+        $examples = [
+            Fixtures::RECONCILIATION_LISTED_PAYMENT,
+            Fixtures::RECONCILIATION_LISTED_ACCOUNT,
+            Fixtures::RECONCILIATION_LISTED_DEDICATED_ACCOUNT,
+            Fixtures::RECONCILIATION_RECEIVED_PAYMENT,
+            Fixtures::RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT,
+            Fixtures::RECONCILIATION_RETURNED_PAYMENT,
+            Fixtures::RECONCILIATION_NOT_FOUND,
+        ];
+        foreach ($examples as $values) {
+            $reconciliation = self::convertAs(Reconciliation::class, $values);
+            self::assertSame(
+                [
+                    'object',
+                    'coelsa_id',
+                    'status',
+                    'destination',
+                    'dedicated_account',
+                    'transfer',
+                    'listed',
+                    'returned',
+                ],
+                array_keys($reconciliation->toArray()),
+            );
+            self::assertSame($values, $reconciliation->toArray());
+            self::assertSame($values, self::jsonRoundTrip($reconciliation));
+            self::assertSame(
+                json_encode($values, JSON_THROW_ON_ERROR),
+                json_encode($reconciliation, JSON_THROW_ON_ERROR),
+            );
+            self::assertSame('reconciliation', $reconciliation->object);
+            // 22 letras y números, sin espacios y en mayúsculas.
+            self::assertMatchesRegularExpression('/\A[A-Z0-9]{22}\z/', $reconciliation->coelsa_id);
+            // dedicated_account, solo con destination en dedicated_account.
+            self::assertSame(
+                $reconciliation->destination === Reconciliation::DESTINATION_DEDICATED_ACCOUNT,
+                $reconciliation->dedicated_account !== null,
+            );
+        }
+        $notFound = self::convertAs(Reconciliation::class, Fixtures::RECONCILIATION_NOT_FOUND);
+        self::assertFalse(isset($notFound->id));
+        self::assertNull($notFound->id ?? null);
+        self::assertThrows(
+            \OutOfBoundsException::class,
+            // @phpstan-ignore property.notFound (a propósito: no tiene id)
+            static fn() => $notFound->id,
+            "Reconciliation no tiene el campo 'id'.",
+        );
+    }
+
+    /**
+     * listed trae el objeto donde ya está, con la clase de su "object" y las de sus objetos
+     * (como en su endpoint o en sus eventos); transfer y returned, sin "object", con las de la
+     * conciliación (Reconciliation\Transfer y Reconciliation\Returned).
+     */
+    public function testReconciliationNestedObjects(): void
+    {
+        $inPayment = self::convertAs(
+            Reconciliation::class,
+            Fixtures::RECONCILIATION_LISTED_PAYMENT,
+        );
+        $payment = $inPayment->listed;
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame(Payment::class, get_debug_type($payment));
+        self::assertSame(Payment\Payer::class, get_debug_type($payment->payer));
+        self::assertSame(Payment\BankTransfer::class, get_debug_type($payment->bank_transfer));
+        self::assertSame(['cliente_id' => '8812'], $payment->metadata);
+        self::assertSame([null, 'María Ejemplo'], [$payment->merchant, $payment->payer?->name]);
+
+        $inAccount = self::convertAs(
+            Reconciliation::class,
+            Fixtures::RECONCILIATION_LISTED_ACCOUNT,
+        );
+        $transfer = $inAccount->listed;
+        self::assertInstanceOf(Transfer::class, $transfer);
+        self::assertSame(Transfer::class, get_debug_type($transfer));
+        self::assertSame(Transfer\Counterparty::class, get_debug_type($transfer->counterparty));
+        // reference es el mismo COELSA ID: el identificador de la transferencia en la red.
+        self::assertSame(
+            [Transfer::DIRECTION_INBOUND, 'K4P9W2X7M1Q8V3B6N5D0RT', 48169.59],
+            [$transfer->direction, $transfer->reference, $transfer->net_amount],
+        );
+        self::assertSame($inAccount->coelsa_id, $transfer->reference);
+        self::assertSame([], $transfer['taxes']);
+
+        $inDedicatedAccount = self::convertAs(
+            Reconciliation::class,
+            Fixtures::RECONCILIATION_LISTED_DEDICATED_ACCOUNT,
+        );
+        $dedicatedTransfer = $inDedicatedAccount->listed;
+        self::assertInstanceOf(DedicatedAccountTransfer::class, $dedicatedTransfer);
+        self::assertSame(DedicatedAccountTransfer::class, get_debug_type($dedicatedTransfer));
+        self::assertSame(
+            DedicatedAccountTransfer\Payer::class,
+            get_debug_type($dedicatedTransfer->payer),
+        );
+        self::assertSame(['cliente_id' => '8812'], $dedicatedTransfer->metadata);
+        self::assertSame(
+            [Fixtures::DEDICATED_ACCOUNT_CVU, Fixtures::DEDICATED_ACCOUNT_CVU],
+            [$inDedicatedAccount->dedicated_account, $dedicatedTransfer->dedicated_account],
+        );
+        self::assertSame($inDedicatedAccount->coelsa_id, $dedicatedTransfer->reference);
+        self::assertSame(
+            Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+            $dedicatedTransfer->toArray(),
+        );
+
+        $returned = self::convertAs(
+            Reconciliation::class,
+            Fixtures::RECONCILIATION_RETURNED_PAYMENT,
+        );
+        self::assertSame(Reconciliation\Transfer::class, get_debug_type($returned->transfer));
+        self::assertSame(
+            [15000, '2026-10-25T15:32:18Z', 'María Ejemplo'],
+            [
+                $returned->transfer?->amount,
+                $returned->transfer?->created_at,
+                $returned->transfer?->payer_name,
+            ],
+        );
+        self::assertSame(Reconciliation\Returned::class, get_debug_type($returned->returned));
+        self::assertSame(
+            ['returned', 'expired_unpaid', '2026-10-25T15:40:03Z'],
+            [
+                $returned->returned?->status,
+                $returned->returned?->reason,
+                $returned->returned?->returned_at,
+            ],
+        );
+        self::assertSame(
+            ['status', 'reason', 'returned_at'],
+            array_keys($returned->returned?->toArray() ?? []),
+        );
+        self::assertSame(
+            ['amount', 'created_at', 'payer_name'],
+            array_keys($returned->transfer?->toArray() ?? []),
+        );
+        // Lo que dice la red puede faltar: el monto, la hora o el nombre, en null.
+        $unreadable = self::convertAs(
+            Reconciliation::class,
+            [
+                ...Fixtures::RECONCILIATION_RECEIVED_PAYMENT,
+                'status' => 'support',
+                'transfer' => ['amount' => null, 'created_at' => null, 'payer_name' => null],
+            ],
+        );
+        self::assertSame(Reconciliation\Transfer::class, get_debug_type($unreadable->transfer));
+        self::assertSame(
+            [null, null, null],
+            [
+                $unreadable->transfer?->amount,
+                $unreadable->transfer?->created_at,
+                $unreadable->transfer?->payer_name,
+            ],
+        );
+    }
+
+    /**
+     * Las constantes de la conciliación y de su devolución, y el object registrado: también
+     * anidado en un objeto sin clase propia. status, destination y los de returned son strings
+     * abiertos: un valor nuevo pasa tal cual, y un listed de un tipo que el SDK no conoce (o sin
+     * "object") queda como RayaObject.
+     */
+    public function testReconciliationConstantsAndObjectName(): void
+    {
+        self::assertSame('reconciliation', Reconciliation::OBJECT_NAME);
+        self::assertSame(
+            ['listed', 'received', 'returned', 'not_credited', 'support', 'not_found'],
+            [
+                Reconciliation::STATUS_LISTED,
+                Reconciliation::STATUS_RECEIVED,
+                Reconciliation::STATUS_RETURNED,
+                Reconciliation::STATUS_NOT_CREDITED,
+                Reconciliation::STATUS_SUPPORT,
+                Reconciliation::STATUS_NOT_FOUND,
+            ],
+        );
+        self::assertSame(
+            ['account', 'payment', 'dedicated_account'],
+            [
+                Reconciliation::DESTINATION_ACCOUNT,
+                Reconciliation::DESTINATION_PAYMENT,
+                Reconciliation::DESTINATION_DEDICATED_ACCOUNT,
+            ],
+        );
+        self::assertSame(
+            [
+                'returning',
+                'returned',
+                'review',
+                'closed',
+                'no_payment',
+                'expired_unpaid',
+                'canceled',
+                'paid',
+                'failed',
+                'refunded',
+            ],
+            [
+                Reconciliation\Returned::STATUS_RETURNING,
+                Reconciliation\Returned::STATUS_RETURNED,
+                Reconciliation\Returned::STATUS_REVIEW,
+                Reconciliation\Returned::STATUS_CLOSED,
+                Reconciliation\Returned::REASON_NO_PAYMENT,
+                Reconciliation\Returned::REASON_EXPIRED_UNPAID,
+                Reconciliation\Returned::REASON_CANCELED,
+                Reconciliation\Returned::REASON_PAID,
+                Reconciliation\Returned::REASON_FAILED,
+                Reconciliation\Returned::REASON_REFUNDED,
+            ],
+        );
+        // Ni uno más: los 6 estados y los 3 destinos de la API, y los 4 estados y los 6 motivos
+        // de una devolución.
+        $names = array_keys((new \ReflectionClass(Reconciliation::class))->getConstants());
+        self::assertCount(6, preg_grep('/\ASTATUS_/', $names) ?: []);
+        self::assertCount(3, preg_grep('/\ADESTINATION_/', $names) ?: []);
+        $names = array_keys(
+            (new \ReflectionClass(Reconciliation\Returned::class))->getConstants(),
+        );
+        self::assertCount(4, preg_grep('/\ASTATUS_/', $names) ?: []);
+        self::assertCount(6, preg_grep('/\AREASON_/', $names) ?: []);
+
+        $nested = RayaObject::constructFrom([
+            'reconciliation' => Fixtures::RECONCILIATION_RETURNED_PAYMENT,
+            'other' => [...Fixtures::RECONCILIATION_NOT_FOUND, 'object' => 'reconciliation.v2'],
+        ]);
+        self::assertSame(
+            [Reconciliation::class, RayaObject::class],
+            [get_debug_type($nested['reconciliation']), get_debug_type($nested['other'])],
+        );
+        // Un estado, un destino o un motivo que el SDK todavía no conoce llega igual.
+        $new = self::convertAs(
+            Reconciliation::class,
+            [
+                ...Fixtures::RECONCILIATION_RETURNED_PAYMENT,
+                'status' => 'pending_review',
+                'destination' => 'psp_customer',
+                'returned' => [
+                    'status' => 'held',
+                    'reason' => 'otro_motivo',
+                    'returned_at' => null,
+                ],
+            ],
+        );
+        self::assertSame(
+            ['pending_review', 'psp_customer', 'held', 'otro_motivo'],
+            [
+                $new->status,
+                $new->destination,
+                $new->returned?->status,
+                $new->returned?->reason,
+            ],
+        );
+        // listed con un objeto que el SDK no conoce, o sin "object": un RayaObject, con sus
+        // datos.
+        $unknown = self::convertAs(
+            Reconciliation::class,
+            [
+                ...Fixtures::RECONCILIATION_LISTED_PAYMENT,
+                'listed' => ['object' => 'psp.transfer.v2', 'id' => 'x'],
+            ],
+        );
+        self::assertSame(RayaObject::class, get_debug_type($unknown->listed));
+        $withoutObject = self::convertAs(
+            Reconciliation::class,
+            [...Fixtures::RECONCILIATION_LISTED_PAYMENT, 'listed' => ['id' => 'x']],
+        );
+        self::assertSame(RayaObject::class, get_debug_type($withoutObject->listed));
+        self::assertSame(['id' => 'x'], $withoutObject->listed?->toArray());
     }
 
     public function testUserNestedObjects(): void

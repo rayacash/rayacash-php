@@ -35,6 +35,7 @@ use RayaCash\PspCustomer;
 use RayaCash\PspTransfer;
 use RayaCash\RayaCash;
 use RayaCash\RayaClient;
+use RayaCash\Reconciliation;
 use RayaCash\Tests\Support\Fixtures;
 use RayaCash\Tests\Support\MockApi;
 use RayaCash\Tests\Support\TestCase;
@@ -606,6 +607,10 @@ final class SecurityTest extends TestCase
             '$dedicatedAccount->close' => static fn(): mixed => DedicatedAccount::constructFrom(
                 ['object' => 'dedicated_account', 'cvu' => Fixtures::DEDICATED_ACCOUNT_CVU],
             )->close($other),
+            'Reconciliation::create' => static fn(): mixed => Reconciliation::create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                $other,
+            ),
         ];
         foreach ($global as $name => $call) {
             yield "ApiException de {$name} con una clave por llamada" => [
@@ -641,6 +646,37 @@ final class SecurityTest extends TestCase
                     [],
                     ['api_key' => Fixtures::OTHER_KEY, 'idempotency_key' => 'k'],
                 ),
+            true,
+        ];
+        // La conciliación, con la clave por llamada: sus opciones son sensibles. Su
+        // idempotency_key, que no acepta, y un coelsa_id que no es un string salen antes de
+        // mandar nada, también con la clave al lado.
+        yield 'ApiException de reconciliations->create con una clave' => [
+            ApiException::class,
+            static function (MockApi $api): mixed {
+                $api->addError(503, 'API_UNAVAILABLE');
+                return $api->client()->reconciliations->create(
+                    ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                    ['api_key' => Fixtures::OTHER_KEY],
+                );
+            },
+            true,
+        ];
+        yield 'TypeError: idempotency_key en reconciliations->create' => [
+            \TypeError::class,
+            static fn(MockApi $api): mixed => $api->client()->reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                ['api_key' => Fixtures::OTHER_KEY, 'idempotency_key' => 'k'],
+            ),
+            true,
+        ];
+        yield 'TypeError: coelsa_id que no es un string en Reconciliation::create' => [
+            \TypeError::class,
+            static fn(MockApi $api): mixed => Reconciliation::create(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['coelsa_id' => 8812],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
             true,
         ];
         // oauth->token no acepta api_key (no lleva Authorization): el error sale antes de mandar
@@ -1386,6 +1422,24 @@ final class SecurityTest extends TestCase
             \ArgumentCountError::class,
             'Payment::simulateTransfer recibe 3 argumentos (paymentId, params y options), no 4',
         ];
+        yield 'reconciliations->create' => [
+            static fn(MockApi $api): mixed => $api->client()->reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'reconciliations->create recibe 2 argumentos (params y options), no 3',
+        ];
+        yield 'Reconciliation::create' => [
+            static fn(MockApi $api): mixed => Reconciliation::create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'Reconciliation::create recibe 2 argumentos (params y options), no 3',
+        ];
 
         // Una opción entre los parámetros: el SDK la rechaza («va en las opciones»).
         yield 'api_key entre los parámetros de transfers->create' => [
@@ -1563,6 +1617,30 @@ final class SecurityTest extends TestCase
             \TypeError::class,
             'testHelpers->payments->simulateTransfer no acepta idempotency_key entre los '
                 . 'parámetros: no lleva Idempotency-Key',
+        ];
+        yield 'api_key entre los parámetros de reconciliations->create' => [
+            static fn(MockApi $api): mixed => $api->client()->reconciliations->create(
+                [
+                    'coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID,
+                    'api_key' => Fixtures::OTHER_KEY,
+                ],
+            ),
+            \TypeError::class,
+            'reconciliations->create no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        // La conciliación también rechaza la idempotency_key entre los parámetros antes de mirar
+        // el resto: con la clave al lado, tampoco queda en la traza.
+        yield 'idempotency_key y api_key entre los parámetros de Reconciliation::create' => [
+            static fn(MockApi $api): mixed => Reconciliation::create(
+                [
+                    'coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID,
+                    'idempotency_key' => 'k',
+                    'api_key' => Fixtures::OTHER_KEY,
+                ],
+            ),
+            \TypeError::class,
+            'reconciliations->create no acepta idempotency_key entre los parámetros: no lleva '
+                . 'Idempotency-Key',
         ];
     }
 

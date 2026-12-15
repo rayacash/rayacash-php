@@ -25,6 +25,7 @@ use RayaCash\Service\InvoiceService;
 use RayaCash\Service\OAuthService;
 use RayaCash\Service\PaymentService;
 use RayaCash\Service\PspService;
+use RayaCash\Service\ReconciliationService;
 use RayaCash\Service\SandboxHelpersService;
 use RayaCash\Service\TransferService;
 use RayaCash\Service\UserService;
@@ -52,6 +53,9 @@ use RayaCash\Service\UserService;
  *
  * Con `$client->dedicatedAccounts`, cada cliente que te paga tiene su propio CVU, fijo (una cuenta
  * dedicada): lo que transfiere se suma a tu saldo como un cobro y te avisamos por webhook.
+ *
+ * Con `$client->reconciliations->create()` consultás por su COELSA ID una transferencia que te
+ * hicieron (a tu CVU, a un pago o a una cuenta dedicada) y sabés dónde está: es solo una consulta.
  *
  * Si tu cuenta de empresa tiene Raya PSP activado, `$client->psp` les da a tus clientes una
  * cuenta con un CVU a su nombre y transfiere en su nombre, con tu clave secreta.
@@ -92,6 +96,12 @@ class RayaClient
      * secreta. Lo que llega se suma a tu saldo como un cobro.
      */
     public readonly DedicatedAccountService $dedicatedAccounts;
+
+    /**
+     * Conciliación: consultar por su COELSA ID una transferencia que te hicieron y saber dónde
+     * está, con tu clave secreta. Es solo una consulta: no acredita ni devuelve nada.
+     */
+    public readonly ReconciliationService $reconciliations;
 
     /** Canjear el code de una cuenta que conectó tu aplicación por su access_token. */
     public readonly OAuthService $oauth;
@@ -262,6 +272,7 @@ class RayaClient
         $this->transfers = new TransferService($this->requestor);
         $this->payments = new PaymentService($this->requestor);
         $this->dedicatedAccounts = new DedicatedAccountService($this->requestor);
+        $this->reconciliations = new ReconciliationService($this->requestor);
         $this->oauth = new OAuthService($this->requestor);
         $this->users = new UserService($this->requestor);
         $this->connect = new ConnectService($this->requestor);

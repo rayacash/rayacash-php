@@ -594,6 +594,13 @@ final class EncodingTest extends TestCase
             . 'parámetros son alias, amount, single_use, description, external_reference y '
             . 'metadata.',
         ];
+        yield 'parámetro en camelCase de una conciliación' => [
+            static fn(RayaClient $client): mixed => $client->reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID, 'coelsaId' => 'x'],
+            ),
+            'reconciliations->create no acepta "coelsaId" (¿quisiste decir coelsa_id?): los '
+            . 'parámetros son coelsa_id.',
+        ];
         yield 'filtro en camelCase' => [
             static fn(RayaClient $client): mixed => $client->transfers->list(
                 ['createdGte' => '2026-10-23T00:00:00-03:00'],

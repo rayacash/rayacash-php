@@ -711,6 +711,14 @@ final class RequestsTest extends TestCase
             Fixtures::MERCHANT_INACTIVE,
             'una cuenta dedicada',
         ];
+        // Lo que viene en listed (la transferencia a una cuenta dedicada) no es la conciliación.
+        yield 'reconciliations->create' => [
+            static fn(RayaClient $client): mixed => $client->reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+            ),
+            Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
+            'una conciliación',
+        ];
     }
 
     /**
@@ -739,8 +747,10 @@ final class RequestsTest extends TestCase
         self::assertSame($json, json_decode((string) $error->getHttpBody(), true));
         $request = $this->api->last();
         self::assertSame($request->header('idempotency-key'), $error->getIdempotencyKey());
-        // Un POST lleva la clave, salvo oauth->token, que no manda Idempotency-Key.
-        if ($request->method === 'POST' && $request->path !== '/v1/oauth/token') {
+        // Un POST lleva la clave, salvo oauth->token y reconciliations->create, que no mandan
+        // Idempotency-Key.
+        $keyless = ['/v1/oauth/token', '/v1/reconciliations'];
+        if ($request->method === 'POST' && !in_array($request->path, $keyless, true)) {
             self::assertNotNull($error->getIdempotencyKey());
         } else {
             self::assertNull($error->getIdempotencyKey());
