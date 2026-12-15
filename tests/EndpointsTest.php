@@ -9,6 +9,7 @@ use RayaCash\Balance;
 use RayaCash\ConnectOrder;
 use RayaCash\ConnectPayout;
 use RayaCash\DedicatedAccount;
+use RayaCash\DedicatedAccountTransfer;
 use RayaCash\Exception\ApiConnectionException;
 use RayaCash\Exception\ApiException;
 use RayaCash\Exception\AuthenticationException;
@@ -32,7 +33,9 @@ use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
 use RayaCash\PspTransfer;
+use RayaCash\RayaCash;
 use RayaCash\RayaClient;
+use RayaCash\Reconciliation;
 use RayaCash\Tests\Support\FakeDecimal;
 use RayaCash\Tests\Support\Fixtures;
 use RayaCash\Tests\Support\TestCase;
@@ -40,7 +43,7 @@ use RayaCash\Transfer;
 use RayaCash\User;
 use RayaCash\Util\Uuid;
 
-/** Los 45 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
+/** Los 46 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
 final class EndpointsTest extends TestCase
 {
     private const IDEMPOTENCY_KEY = '9b2f6c4e-1d3a-4e8b-a5c7-0f9e8d7c6b5a';
@@ -5219,6 +5222,623 @@ final class EndpointsTest extends TestCase
         self::assertCount(3, $this->api->requests);
     }
 
+    // --- Conciliación: dónde está una transferencia, con la clave secreta ---------------------
+
+    /**
+     * POST /v1/reconciliations: el COELSA ID solo en el body, con la clave secreta y los headers
+     * de cualquier POST, salvo la Idempotency-Key (es solo una consulta: la API no la usa).
+     * Vuelve 200 con la conciliación: acá, una transferencia que ya está en un pago (listed), con
+     * el Payment donde quedó.
+     */
+    public function testReconciliationCreate(): void
+    {
+        $this->api->add(200, Fixtures::RECONCILIATION_LISTED_PAYMENT);
+        $reconciliation = $this->api->client()->reconciliations->create(
+            ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+        );
+        self::assertSame(Reconciliation::class, $reconciliation::class);
+        self::assertSame(Fixtures::RECONCILIATION_LISTED_PAYMENT, $reconciliation->toArray());
+        self::assertSame(
+            [
+                'reconciliation',
+                Fixtures::RECONCILIATION_COELSA_ID,
+                Reconciliation::STATUS_LISTED,
+                Reconciliation::DESTINATION_PAYMENT,
+            ],
+            [
+                $reconciliation->object,
+                $reconciliation->coelsa_id,
+                $reconciliation->status,
+                $reconciliation->destination,
+            ],
+        );
+        self::assertSame(
+            [null, null, null],
+            [
+                $reconciliation->dedicated_account,
+                $reconciliation->transfer,
+                $reconciliation->returned,
+            ],
+        );
+        // El pago donde quedó, con su clase y las de sus objetos, como en payments->retrieve().
+        $payment = $reconciliation->listed;
+        self::assertSame(Payment::class, get_debug_type($payment));
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame(
+            [Fixtures::PAYMENT_ID, Payment::STATUS_SUCCEEDED, 15000, null],
+            [$payment->id, $payment->status, $payment->amount_received, $payment->merchant],
+        );
+        self::assertSame(Payment\Payer::class, get_debug_type($payment->payer));
+        self::assertSame(Payment\BankTransfer::class, get_debug_type($payment->bank_transfer));
+        self::assertSame(['cliente_id' => '8812'], $payment->metadata);
+        self::assertSame(Fixtures::RECONCILIATION_LISTED_PAYMENT['listed'], $payment->toArray());
+
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/reconciliations'],
+            [$request->method, $request->url],
+        );
+        // El COELSA ID va en el body: nunca en la ruta ni en la query.
+        self::assertSame('{"coelsa_id":"M8R2T5W1Z4C7F0H3K6N9PQ"}', $request->body);
+        self::assertSame([], $request->query);
+        self::assertSame(
+            ['Authorization', 'Accept', 'User-Agent', 'Content-Type'],
+            array_keys($request->headers()),
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertSame('application/json', $request->header('accept'));
+        self::assertSame('application/json', $request->header('content-type'));
+        self::assertStringStartsWith(
+            'rayacash-php/' . RayaCash::VERSION . ' PHP/',
+            $request->header('user-agent') ?? '',
+        );
+        self::assertNull($request->header('idempotency-key'));
+        $response = $reconciliation->getLastResponse();
+        self::assertNotNull($response);
+        self::assertSame(
+            ['req_test00000000000000000001', 200, null],
+            [$response->requestId, $response->httpStatus, $response->idempotencyKey],
+        );
+        // El pago es parte de la respuesta: no trae una propia.
+        self::assertNull($payment->getLastResponse());
+
+        // Las opciones de siempre, por llamada: la clave de otra cuenta, el timeout y los
+        // reintentos. Una opción en null no cuenta, tampoco la idempotency_key.
+        $this->api->add(200, Fixtures::RECONCILIATION_NOT_FOUND);
+        $this->api->client()->reconciliations->create(
+            ['coelsa_id' => 'Z9X8C7V6B5N4M3L2K1J0HG'],
+            [
+                'api_key' => Fixtures::OTHER_KEY,
+                'timeout' => 5,
+                'max_network_retries' => 0,
+                'idempotency_key' => null,
+            ],
+        );
+        $request = $this->api->last();
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $request->header('authorization'));
+        self::assertSame([5.0, 5.0], [$request->timeout, $request->connectTimeout]);
+        self::assertSame('{"coelsa_id":"Z9X8C7V6B5N4M3L2K1J0HG"}', $request->body);
+        self::assertNull($request->header('idempotency-key'));
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * Los 7 ejemplos de la referencia, con la clase de listed (la de su "object"), de transfer y
+     * de returned (o null, donde no corresponde).
+     *
+     * @return iterable<string, array{
+     *     array<string, mixed>,
+     *     class-string|null,
+     *     class-string|null,
+     *     class-string|null,
+     * }>
+     */
+    public static function reconciliations(): iterable
+    {
+        yield 'listed en un pago' => [
+            Fixtures::RECONCILIATION_LISTED_PAYMENT,
+            Payment::class,
+            null,
+            null,
+        ];
+        yield 'listed en tu cuenta' => [
+            Fixtures::RECONCILIATION_LISTED_ACCOUNT,
+            Transfer::class,
+            null,
+            null,
+        ];
+        yield 'listed en una cuenta dedicada' => [
+            Fixtures::RECONCILIATION_LISTED_DEDICATED_ACCOUNT,
+            DedicatedAccountTransfer::class,
+            null,
+            null,
+        ];
+        yield 'received en un pago' => [
+            Fixtures::RECONCILIATION_RECEIVED_PAYMENT,
+            null,
+            Reconciliation\Transfer::class,
+            null,
+        ];
+        yield 'received en una cuenta dedicada' => [
+            Fixtures::RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT,
+            null,
+            Reconciliation\Transfer::class,
+            null,
+        ];
+        yield 'returned en un pago' => [
+            Fixtures::RECONCILIATION_RETURNED_PAYMENT,
+            null,
+            Reconciliation\Transfer::class,
+            Reconciliation\Returned::class,
+        ];
+        yield 'not_found' => [Fixtures::RECONCILIATION_NOT_FOUND, null, null, null];
+    }
+
+    /**
+     * Cada ejemplo vuelve como una Reconciliation con las 8 claves, siempre y en el orden de la
+     * API, y con la clase que le toca a cada objeto de adentro; el COELSA ID viajó solo en el
+     * body y sin Idempotency-Key.
+     *
+     * @param array<string, mixed> $json
+     * @param class-string|null $listed
+     * @param class-string|null $transfer
+     * @param class-string|null $returned
+     */
+    #[DataProvider('reconciliations')]
+    public function testReconciliationExamples(
+        array $json,
+        ?string $listed,
+        ?string $transfer,
+        ?string $returned,
+    ): void {
+        $coelsaId = $json['coelsa_id'];
+        self::assertIsString($coelsaId);
+        $this->api->add(200, $json);
+        $reconciliation = $this->api->client()->reconciliations->create(['coelsa_id' => $coelsaId]);
+        self::assertSame(Reconciliation::class, $reconciliation::class);
+        self::assertSame(
+            [
+                'object',
+                'coelsa_id',
+                'status',
+                'destination',
+                'dedicated_account',
+                'transfer',
+                'listed',
+                'returned',
+            ],
+            array_keys($reconciliation->toArray()),
+        );
+        self::assertSame($json, $reconciliation->toArray());
+        self::assertSame(
+            json_encode($json, JSON_THROW_ON_ERROR),
+            json_encode($reconciliation, JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(
+            [$listed ?? 'null', $transfer ?? 'null', $returned ?? 'null'],
+            [
+                get_debug_type($reconciliation->listed),
+                get_debug_type($reconciliation->transfer),
+                get_debug_type($reconciliation->returned),
+            ],
+        );
+        // Sin id: una conciliación no se guarda.
+        self::assertFalse(isset($reconciliation->id));
+        $request = $this->api->last();
+        self::assertSame(['POST', '/v1/reconciliations'], [$request->method, $request->path]);
+        self::assertSame(['coelsa_id' => $coelsaId], $this->api->lastJson());
+        self::assertNull($request->header('idempotency-key'));
+    }
+
+    /**
+     * Lo que no está en ninguna lista: received y returned, con lo que dice la red de
+     * transferencias (Reconciliation\Transfer) y la devolución (Reconciliation\Returned), con el
+     * CVU de la cuenta dedicada en dedicated_account; y not_found, que no es un error: un 200 con
+     * todo lo demás en null.
+     */
+    public function testReconciliationOutsideTheLists(): void
+    {
+        $reconciliations = $this->api->client()->reconciliations;
+        $this->api->add(200, Fixtures::RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT);
+        $received = $reconciliations->create(['coelsa_id' => 'H5J2K8L4M1N7P3Q9R6S0TU']);
+        self::assertSame(
+            [
+                Reconciliation::STATUS_RECEIVED,
+                Reconciliation::DESTINATION_DEDICATED_ACCOUNT,
+                Fixtures::DEDICATED_ACCOUNT_CVU,
+            ],
+            [$received->status, $received->destination, $received->dedicated_account],
+        );
+        self::assertSame(
+            [45000, '2026-10-24T16:03:27Z', 'Juan Ejemplo'],
+            [
+                $received->transfer?->amount,
+                $received->transfer?->created_at,
+                $received->transfer?->payer_name,
+            ],
+        );
+        self::assertSame([null, null], [$received->listed, $received->returned]);
+
+        $this->api->add(200, Fixtures::RECONCILIATION_RETURNED_PAYMENT);
+        $returned = $reconciliations->create(['coelsa_id' => 'Q2W8E4R6T1Y9U3I7O5P0AS']);
+        self::assertSame(
+            [Reconciliation::STATUS_RETURNED, Reconciliation::DESTINATION_PAYMENT, null],
+            [$returned->status, $returned->destination, $returned->dedicated_account],
+        );
+        self::assertSame(
+            [
+                Reconciliation\Returned::STATUS_RETURNED,
+                Reconciliation\Returned::REASON_EXPIRED_UNPAID,
+                '2026-10-25T15:40:03Z',
+            ],
+            [
+                $returned->returned?->status,
+                $returned->returned?->reason,
+                $returned->returned?->returned_at,
+            ],
+        );
+        self::assertSame(
+            [15000, 'María Ejemplo'],
+            [$returned->transfer?->amount, $returned->transfer?->payer_name],
+        );
+
+        $this->api->add(200, Fixtures::RECONCILIATION_NOT_FOUND);
+        $notFound = $reconciliations->create(['coelsa_id' => 'Z9X8C7V6B5N4M3L2K1J0HG']);
+        self::assertSame(
+            ['Z9X8C7V6B5N4M3L2K1J0HG', Reconciliation::STATUS_NOT_FOUND],
+            [$notFound->coelsa_id, $notFound->status],
+        );
+        self::assertSame(
+            [null, null, null, null, null],
+            [
+                $notFound->destination,
+                $notFound->dedicated_account,
+                $notFound->transfer,
+                $notFound->listed,
+                $notFound->returned,
+            ],
+        );
+        // Los campos en null están (no faltan): leerlos no falla, aunque isset() dé false.
+        self::assertFalse(isset($notFound->destination));
+        self::assertArrayHasKey('destination', $notFound->toArray());
+        self::assertCount(3, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * coelsa_id viaja tal como vino: con espacios y en minúsculas (la API los saca y lo pasa a
+     * mayúsculas, y así vuelve). Su formato lo valida la API, no el SDK: vacío, de otro largo,
+     * solo dígitos (un CBU), el de una transferencia simulada en un sandbox o con letras que no
+     * son ASCII vuelven como PARAMETER_INVALID, con coelsa_id en getParam() y el mensaje de la
+     * API. Un 400 no se reintenta.
+     */
+    public function testReconciliationSendsTheIdAsGivenAndLeavesTheFormatToTheApi(): void
+    {
+        $reconciliations = $this->api->client()->reconciliations;
+        $this->api->add(200, Fixtures::RECONCILIATION_RECEIVED_PAYMENT);
+        $reconciliation = $reconciliations->create(
+            ['coelsa_id' => ' m8r2 t5w1 z4c7 f0h3 k6n9 pq '],
+        );
+        self::assertSame(
+            '{"coelsa_id":" m8r2 t5w1 z4c7 f0h3 k6n9 pq "}',
+            $this->api->last()->body,
+        );
+        self::assertSame(Fixtures::RECONCILIATION_COELSA_ID, $reconciliation->coelsa_id);
+
+        $format = 'coelsa_id tiene que tener 22 letras y números.';
+        $digits = 'coelsa_id tiene que tener 22 letras y números: eso parece un CBU, un CVU o un '
+            . 'número de operación.';
+        $sandbox = 'coelsa_id es de una transferencia simulada en un sandbox, no de una '
+            . 'transferencia real.';
+        $cases = [
+            ['', $format, '""'],
+            ['   ', $format, '"   "'],
+            ['M8R2T5W1Z4C7F0H3K6N9P', $format, '"M8R2T5W1Z4C7F0H3K6N9P"'],
+            ['M8R2T5W1Z4C7F0H3K6N9PÑ', $format, '"M8R2T5W1Z4C7F0H3K6N9P\u00d1"'],
+            ['0000123360268641645335', $digits, '"0000123360268641645335"'],
+            ['SBX-M8R2T5W1Z4C7F0H3K6N9PQ', $sandbox, '"SBX-M8R2T5W1Z4C7F0H3K6N9PQ"'],
+        ];
+        foreach ($cases as [$coelsaId, $message, $json]) {
+            $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => 'coelsa_id']);
+            $error = self::assertThrows(
+                InvalidRequestException::class,
+                static fn() => $reconciliations->create(['coelsa_id' => $coelsaId]),
+                $message,
+                'PARAMETER_INVALID',
+            );
+            self::assertSame(InvalidRequestException::class, $error::class);
+            self::assertSame(['coelsa_id', 400], [$error->getParam(), $error->getHttpStatus()]);
+            self::assertSame('{"coelsa_id":' . $json . '}', $this->api->last()->body);
+        }
+        self::assertCount(7, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Lo que nunca puede andar falla antes de mandar nada: una idempotency_key (en las opciones o
+     * entre los parámetros: es solo una consulta), un coelsa_id que falta o no es un string, los
+     * parámetros en una lista, uno que no es de la API (con «¿quisiste decir…?» en camelCase),
+     * una opción entre los parámetros y la clave pública.
+     */
+    public function testReconciliationRejectsWhatCannotWork(): void
+    {
+        $reconciliations = $this->api->client()->reconciliations;
+        $params = ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID];
+        // Sin Idempotency-Key: es solo una consulta. Ni en las opciones…
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $reconciliations->create($params, ['idempotency_key' => 'k']),
+            'reconciliations->create no acepta idempotency_key: no lleva Idempotency-Key, es solo '
+                . 'una consulta (no acredita ni devuelve nada).',
+        );
+        // …ni entre los parámetros (con un mensaje que no la manda a las opciones).
+        foreach (['idempotency_key', 'idempotencyKey'] as $name) {
+            $error = self::assertThrows(
+                \TypeError::class,
+                static fn() => $reconciliations->create([...$params, $name => 'k']),
+            );
+            self::assertSame(
+                "reconciliations->create no acepta {$name} entre los parámetros: no lleva "
+                    . 'Idempotency-Key, es solo una consulta (no acredita ni devuelve nada).',
+                $error->getMessage(),
+            );
+        }
+        // coelsa_id es obligatorio y es un string (el formato lo valida la API).
+        $notAString = [
+            'sin coelsa_id' => [[], 'null'],
+            'en null' => [['coelsa_id' => null], 'null'],
+            'un int' => [['coelsa_id' => 8812], 'int'],
+            'una lista' => [['coelsa_id' => [Fixtures::RECONCILIATION_COELSA_ID]], 'array'],
+            'un objeto' => [['coelsa_id' => new \stdClass()], 'stdClass'],
+        ];
+        foreach ($notAString as $case => [$given, $type]) {
+            $error = self::assertThrows(
+                \TypeError::class,
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                static fn() => $reconciliations->create($given),
+            );
+            self::assertSame(
+                'coelsa_id tiene que ser un string con el COELSA ID de la transferencia (22 '
+                    . "letras y números, como 'M8R2T5W1Z4C7F0H3K6N9PQ'), no {$type}.",
+                $error->getMessage(),
+                $case,
+            );
+        }
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (una lista, a propósito)
+            static fn() => $reconciliations->create([Fixtures::RECONCILIATION_COELSA_ID]),
+            'reconciliations->create recibe un array con los nombres de los parámetros, como '
+                . "['coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ'], no una lista.",
+        );
+        // coelsa_id es el único parámetro: ni en camelCase ni con el nombre del dashboard.
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $reconciliations->create([...$params, 'coelsaId' => 'x']),
+            'reconciliations->create no acepta "coelsaId" (¿quisiste decir coelsa_id?): los '
+                . 'parámetros son coelsa_id.',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $reconciliations->create([...$params, 'id_coelsa' => 'x']),
+            'reconciliations->create no acepta "id_coelsa": los parámetros son coelsa_id.',
+        );
+        // La clave va en las opciones, como en los demás métodos.
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $reconciliations->create([...$params, 'api_key' => Fixtures::OTHER_KEY]),
+            'reconciliations->create no acepta api_key entre los parámetros: va en las opciones',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $reconciliations->create($params, ['maxNetworkRetries' => 0]),
+            'options no acepta "maxNetworkRetries" (¿quisiste decir max_network_retries?)',
+        );
+        // La clave pública no sirve: es para Raya.js.
+        self::assertThrows(
+            AuthenticationException::class,
+            static fn() => $reconciliations->create(
+                $params,
+                ['api_key' => 'raya_pk_live_' . str_repeat('a', 48)],
+            ),
+            errorCode: 'API_KEY_PUBLISHABLE_NOT_ALLOWED',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * Sin Idempotency-Key, un corte se reintenta igual (es solo una consulta: repetirla no cambia
+     * nada) y el error no dice que se reintente con la misma. BANK_UNAVAILABLE (503, con
+     * Retry-After: 5: no pudimos consultar la red de transferencias) y TEMPORARILY_UNAVAILABLE
+     * se reintentan como cualquier 503, y un 429, después de su Retry-After; ninguno lleva clave.
+     */
+    public function testReconciliationRetriesWithoutAnIdempotencyKey(): void
+    {
+        $params = ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID];
+        $this->api->failWith(TransportException::network('sin red'));
+        $reconciliations = $this->api->client(config: ['max_network_retries' => 0])
+            ->reconciliations;
+        $error = self::assertThrows(
+            ApiConnectionException::class,
+            static fn() => $reconciliations->create($params),
+            errorCode: 'NETWORK_ERROR',
+        );
+        self::assertSame(
+            'No pudimos conectarnos con la API de Raya (sin red).',
+            $error->getMessage(),
+        );
+        self::assertNull($error->getIdempotencyKey());
+
+        $bank = 'No pudimos completar la operación. Probá de nuevo en unos minutos.';
+        $reconciliations = $this->api->client()->reconciliations;
+        $this->api->failWith(TransportException::network('sin red'));
+        $this->api->addError(503, 'BANK_UNAVAILABLE', $bank, null, ['Retry-After' => '5']);
+        $this->api->add(200, Fixtures::RECONCILIATION_RECEIVED_PAYMENT);
+        $reconciliation = $reconciliations->create($params);
+        self::assertSame(Reconciliation::STATUS_RECEIVED, $reconciliation->status);
+        self::assertSame([0.5, 5.0], $this->sleeps);
+
+        // Si sigue sin poder consultarla: el error después de los 2 reintentos, sin clave.
+        for ($i = 0; $i < 3; $i++) {
+            $this->api->addError(503, 'BANK_UNAVAILABLE', $bank, null, ['Retry-After' => '5']);
+        }
+        $error = self::assertThrows(
+            ApiException::class,
+            static fn() => $reconciliations->create($params),
+            $bank,
+            'BANK_UNAVAILABLE',
+        );
+        self::assertSame(ApiException::class, $error::class);
+        self::assertSame([503, 5.0, null], [
+            $error->getHttpStatus(),
+            $error->getRetryAfter(),
+            $error->getIdempotencyKey(),
+        ]);
+
+        $this->api->addError(503, 'TEMPORARILY_UNAVAILABLE', headers: ['Retry-After' => '5']);
+        $this->api->addError(429, 'RATE_LIMITED', headers: ['Retry-After' => '2']);
+        $this->api->add(200, Fixtures::RECONCILIATION_NOT_FOUND);
+        self::assertSame(
+            Reconciliation::STATUS_NOT_FOUND,
+            $reconciliations->create($params)->status,
+        );
+        self::assertSame([0.5, 5.0, 5.0, 5.0, 5.0, 2.0], $this->sleeps);
+        self::assertCount(10, $this->api->requests);
+        foreach ($this->api->requests as $request) {
+            self::assertSame(['POST', '/v1/reconciliations'], [$request->method, $request->path]);
+            self::assertSame('{"coelsa_id":"M8R2T5W1Z4C7F0H3K6N9PQ"}', $request->body);
+            self::assertNull($request->header('idempotency-key'));
+        }
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     int,
+     *     string,
+     *     array<string, string>|null,
+     *     class-string<RayaException>,
+     * }>
+     */
+    public static function reconciliationErrors(): iterable
+    {
+        yield 'PARAMETER_INVALID' => [
+            400,
+            'PARAMETER_INVALID',
+            ['field' => 'coelsa_id'],
+            InvalidRequestException::class,
+        ];
+        yield 'API_KEY_INVALID' => [401, 'API_KEY_INVALID', null, AuthenticationException::class];
+        // Tu cuenta todavía no tiene la API habilitada.
+        yield 'API_NOT_ENABLED' => [403, 'API_NOT_ENABLED', null, PermissionDeniedException::class];
+        // Una API que todavía no tiene la ruta: el 404 de una ruta que no existe.
+        yield 'NOT_FOUND' => [404, 'NOT_FOUND', null, NotFoundException::class];
+        // El mantenimiento (503 API_UNAVAILABLE) no se reintenta.
+        yield 'API_UNAVAILABLE' => [503, 'API_UNAVAILABLE', null, ApiException::class];
+    }
+
+    /**
+     * Los errores, con la clase de su status y sin reintentos (ninguno es un código nuevo).
+     *
+     * @param array<string, string>|null $data
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('reconciliationErrors')]
+    public function testReconciliationErrors(
+        int $status,
+        string $code,
+        ?array $data,
+        string $class,
+    ): void {
+        $this->api->addError($status, $code, 'Mensaje de prueba.', $data);
+        $reconciliations = $this->api->client()->reconciliations;
+        $error = self::assertThrows(
+            $class,
+            static fn() => $reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+            ),
+            errorCode: $code,
+        );
+        self::assertSame($class, $error::class);
+        self::assertSame($status, $error->getHttpStatus());
+        self::assertSame('Mensaje de prueba.', $error->getMessage());
+        self::assertSame($data, $error->getData());
+        self::assertNull($error->getIdempotencyKey());
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Todavía no está disponible en un sandbox: con la clave secreta de prueba responde 403
+     * SANDBOX_NOT_SUPPORTED. Y va con tu clave secreta: el access_token de una cuenta conectada
+     * no sirve (401 API_KEY_INVALID). El SDK no frena ninguno de los dos: lo decide la API.
+     */
+    public function testReconciliationNeedsYourLiveSecretKey(): void
+    {
+        $params = ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID];
+        $message = 'Este endpoint todavía no está disponible en un sandbox.';
+        $this->api->addError(403, 'SANDBOX_NOT_SUPPORTED', $message);
+        $sandbox = $this->api->client(Fixtures::SANDBOX_KEY)->reconciliations;
+        self::assertThrows(
+            PermissionDeniedException::class,
+            static fn() => $sandbox->create($params),
+            $message,
+            'SANDBOX_NOT_SUPPORTED',
+        );
+        self::assertSame(
+            'Bearer ' . Fixtures::SANDBOX_KEY,
+            $this->api->last()->header('authorization'),
+        );
+
+        $this->api->addError(401, 'API_KEY_INVALID');
+        $connected = $this->api->client(Fixtures::ACCESS_TOKEN)->reconciliations;
+        self::assertThrows(
+            AuthenticationException::class,
+            static fn() => $connected->create($params),
+            errorCode: 'API_KEY_INVALID',
+        );
+        self::assertSame(
+            'Bearer ' . Fixtures::ACCESS_TOKEN,
+            $this->api->last()->header('authorization'),
+        );
+        self::assertCount(2, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Otro tipo de objeto conocido no se puede devolver: INVALID_RESPONSE («…no es una
+     * conciliación»), con la respuesta y sin Idempotency-Key. Sin "object", se arma una
+     * Reconciliation.
+     */
+    public function testReconciliationOtherObjectIsAnInvalidResponse(): void
+    {
+        $reconciliations = $this->api->client()->reconciliations;
+        $params = ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID];
+        // El pago de adentro de un listed no es la conciliación.
+        $this->api->add(200, Fixtures::PAYMENT_SUCCEEDED);
+        $error = self::assertThrows(
+            ApiException::class,
+            static fn() => $reconciliations->create($params),
+            'La API respondió algo que no es una conciliación.',
+            'INVALID_RESPONSE',
+        );
+        self::assertSame(
+            [200, 'req_test00000000000000000001', null],
+            [$error->getHttpStatus(), $error->getRequestId(), $error->getIdempotencyKey()],
+        );
+        self::assertSame(
+            json_encode(Fixtures::PAYMENT_SUCCEEDED, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            $error->getHttpBody(),
+        );
+
+        $withoutObject = Fixtures::RECONCILIATION_NOT_FOUND;
+        unset($withoutObject['object']);
+        $this->api->add(200, $withoutObject);
+        $reconciliation = $reconciliations->create($params);
+        self::assertSame(Reconciliation::class, $reconciliation::class);
+        self::assertSame(Reconciliation::STATUS_NOT_FOUND, $reconciliation->status);
+        self::assertCount(2, $this->api->requests);
+    }
+
     // --- Sandbox: los test helpers, con la clave secreta de prueba ----------------------------
 
     /**
@@ -5378,6 +5998,7 @@ final class EndpointsTest extends TestCase
             'RayaCash\Service\SandboxPaymentHelpersService::simulateTransfer',
             $names,
         );
+        self::assertArrayHasKey('RayaCash\Service\ReconciliationService::create', $names);
         self::assertSame(array_fill_keys(array_keys($names), 'options'), $names);
     }
 
@@ -5989,6 +6610,15 @@ final class EndpointsTest extends TestCase
             'dedicatedAccounts->close recibe 2 argumentos (cvu y options), no 3: las opciones van '
                 . "en el segundo, como ['api_key' => …].",
         ];
+        yield 'reconciliations->create' => [
+            static fn(RayaClient $client): mixed => $client->reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                [],
+                $options,
+            ),
+            'reconciliations->create recibe 2 argumentos (params y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
+        ];
         // Los dos con tres: el id, los parámetros y las opciones.
         yield 'payments->merchants->update' => [
             static fn(RayaClient $client): mixed => $client->payments->merchants->update(
@@ -6258,6 +6888,12 @@ final class EndpointsTest extends TestCase
         yield 'dedicatedAccounts->close' => [
             static fn(RayaClient $client): mixed => $client->dedicatedAccounts->close(
                 Fixtures::DEDICATED_ACCOUNT_CVU,
+                $options,
+            ),
+        ];
+        yield 'reconciliations->create' => [
+            static fn(RayaClient $client): mixed => $client->reconciliations->create(
+                ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
                 $options,
             ),
         ];

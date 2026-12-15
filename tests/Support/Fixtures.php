@@ -1399,6 +1399,170 @@ final class Fixtures
         'data' => ['object' => self::DEDICATED_ACCOUNT_SINGLE_USE],
     ];
 
+    // --- Conciliación (api.md › Conciliación) -----------------------------------------------
+
+    // Copias literales de los 7 ejemplos de raya.cash/api/reconciliations, con las 8 claves
+    // siempre y en el orden de la API: ya en un pago, en tu cuenta y en una cuenta dedicada
+    // (listed, con el objeto donde quedó), recibida en un pago y en una cuenta dedicada
+    // (received), devuelta (returned) y no encontrada (not_found). listed trae los objetos de
+    // arriba como los devuelve hoy la API: el pago con merchant en null y la transferencia con
+    // taxes en []. No hay id: una conciliación no se guarda.
+    public const RECONCILIATION_COELSA_ID = 'M8R2T5W1Z4C7F0H3K6N9PQ';
+
+    public const RECONCILIATION_LISTED_PAYMENT = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ',
+        'status' => 'listed',
+        'destination' => 'payment',
+        'dedicated_account' => null,
+        'transfer' => null,
+        'listed' => [
+            'id' => 'c2a7e5d1-9b34-4f0a-8e62-71d5b3c9a0f8',
+            'object' => 'payment',
+            'status' => 'succeeded',
+            'amount' => 15000,
+            'amount_received' => 15000,
+            'currency' => 'ARS',
+            'description' => 'Pedido #1042',
+            'external_reference' => 'pedido-1042',
+            'bank_transfer' => ['cvu' => '0000123322813466534007', 'alias' => 'raya.cash.ejemplo'],
+            'checkout_url' => 'https://raya.cash/payments/c2a7e5d1-9b34-4f0a-8e62-71d5b3c9a0f8',
+            'return_url' => 'https://tienda.example.com/pedidos/1042',
+            'payer' => [
+                'name' => 'María Ejemplo',
+                'tax_id' => '27123456781',
+                'account' => '0000123300602983525937',
+            ],
+            'merchant' => null,
+            'failure_code' => null,
+            'metadata' => ['cliente_id' => '8812'],
+            'expires_at' => '2026-10-25T14:00:00Z',
+            'paid_at' => '2026-10-24T14:12:09Z',
+            'refunded_at' => null,
+            'created_at' => '2026-10-24T14:00:00Z',
+        ],
+        'returned' => null,
+    ];
+
+    public const RECONCILIATION_LISTED_ACCOUNT = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'K4P9W2X7M1Q8V3B6N5D0RT',
+        'status' => 'listed',
+        'destination' => 'account',
+        'dedicated_account' => null,
+        'transfer' => null,
+        'listed' => [
+            'id' => '3b9e7a14-2c5d-4f86-a1b0-9d8c7e6f5a43',
+            'object' => 'transfer',
+            'direction' => 'inbound',
+            'status' => 'completed',
+            'amount' => 48300,
+            'fee' => 130.41,
+            'net_amount' => 48169.59,
+            'taxes' => [],
+            'currency' => 'ARS',
+            'counterparty' => [
+                'name' => 'Juan Ejemplo',
+                'tax_id' => '20123456785',
+                'account' => '0000123319112992888845',
+                'alias' => null,
+            ],
+            'description' => 'Alquiler octubre',
+            'reference' => 'K4P9W2X7M1Q8V3B6N5D0RT',
+            'created_at' => '2026-10-24T14:05:41Z',
+        ],
+        'returned' => null,
+    ];
+
+    public const RECONCILIATION_LISTED_DEDICATED_ACCOUNT = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'K3P8Q1T6W9Z2B5D7F4H0JM',
+        'status' => 'listed',
+        'destination' => 'dedicated_account',
+        'dedicated_account' => '0000123360268641645335',
+        'transfer' => null,
+        'listed' => [
+            'id' => 'dat_7Qm2Xv9Kp4Rt8Wz1Lc6Nb3Hd',
+            'object' => 'dedicated_account.transfer',
+            'dedicated_account' => '0000123360268641645335',
+            'status' => 'received',
+            'amount' => 45000,
+            'currency' => 'ARS',
+            'payer' => [
+                'name' => 'Juan Ejemplo',
+                'tax_id' => '20123456785',
+                'account' => '0000123319112992888845',
+            ],
+            'reference' => 'K3P8Q1T6W9Z2B5D7F4H0JM',
+            'external_reference' => 'cliente-8812',
+            'metadata' => ['cliente_id' => '8812'],
+            'return_reason' => null,
+            'created_at' => '2026-10-24T14:20:31Z',
+            'returned_at' => null,
+        ],
+        'returned' => null,
+    ];
+
+    public const RECONCILIATION_RECEIVED_PAYMENT = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ',
+        'status' => 'received',
+        'destination' => 'payment',
+        'dedicated_account' => null,
+        'transfer' => [
+            'amount' => 15000,
+            'created_at' => '2026-10-24T14:10:52Z',
+            'payer_name' => 'María Ejemplo',
+        ],
+        'listed' => null,
+        'returned' => null,
+    ];
+
+    public const RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'H5J2K8L4M1N7P3Q9R6S0TU',
+        'status' => 'received',
+        'destination' => 'dedicated_account',
+        'dedicated_account' => '0000123360268641645335',
+        'transfer' => [
+            'amount' => 45000,
+            'created_at' => '2026-10-24T16:03:27Z',
+            'payer_name' => 'Juan Ejemplo',
+        ],
+        'listed' => null,
+        'returned' => null,
+    ];
+
+    public const RECONCILIATION_RETURNED_PAYMENT = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'Q2W8E4R6T1Y9U3I7O5P0AS',
+        'status' => 'returned',
+        'destination' => 'payment',
+        'dedicated_account' => null,
+        'transfer' => [
+            'amount' => 15000,
+            'created_at' => '2026-10-25T15:32:18Z',
+            'payer_name' => 'María Ejemplo',
+        ],
+        'listed' => null,
+        'returned' => [
+            'status' => 'returned',
+            'reason' => 'expired_unpaid',
+            'returned_at' => '2026-10-25T15:40:03Z',
+        ],
+    ];
+
+    public const RECONCILIATION_NOT_FOUND = [
+        'object' => 'reconciliation',
+        'coelsa_id' => 'Z9X8C7V6B5N4M3L2K1J0HG',
+        'status' => 'not_found',
+        'destination' => null,
+        'dedicated_account' => null,
+        'transfer' => null,
+        'listed' => null,
+        'returned' => null,
+    ];
+
     private function __construct() {}
 
     /**

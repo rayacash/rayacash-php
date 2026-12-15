@@ -39,6 +39,7 @@ use RayaCash\PspTransfer;
 use RayaCash\RayaCash;
 use RayaCash\RayaClient;
 use RayaCash\RayaObject;
+use RayaCash\Reconciliation;
 use RayaCash\Service\CheckoutOrderService;
 use RayaCash\Service\CheckoutService;
 use RayaCash\Transfer;
@@ -679,6 +680,62 @@ function dedicatedAccounts(RayaClient $client, \Stringable $decimal): void
 }
 
 /**
+ * La conciliación: dónde está una transferencia, por su COELSA ID, con tu clave secreta. status y
+ * destination son strings abiertos (pueden sumarse valores); listed es el objeto donde ya está
+ * (un Payment, un Transfer o una DedicatedAccountTransfer), y transfer y returned, sus clases.
+ */
+function reconciliations(RayaClient $client): void
+{
+    assertType('RayaCash\Service\ReconciliationService', $client->reconciliations);
+    $reconciliation = $client->reconciliations->create(['coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ']);
+    assertType('RayaCash\Reconciliation', $reconciliation);
+    assertType('RayaCash\RayaResponse|null', $reconciliation->getLastResponse());
+    assertType("'reconciliation'", $reconciliation->object);
+    assertType("'reconciliation'", Reconciliation::OBJECT_NAME);
+    assertType('string', $reconciliation->coelsa_id);
+    assertType('string', $reconciliation->status);
+    assertType("'listed'", Reconciliation::STATUS_LISTED);
+    assertType("'not_credited'", Reconciliation::STATUS_NOT_CREDITED);
+    assertType("'not_found'", Reconciliation::STATUS_NOT_FOUND);
+    assertType('string|null', $reconciliation->destination);
+    assertType("'dedicated_account'", Reconciliation::DESTINATION_DEDICATED_ACCOUNT);
+    assertType('string|null', $reconciliation->dedicated_account);
+    assertType('RayaCash\Reconciliation\Transfer|null', $reconciliation->transfer);
+    assertType('float|int|null', $reconciliation->transfer?->amount);
+    assertType('string|null', $reconciliation->transfer?->created_at);
+    assertType('string|null', $reconciliation->transfer?->payer_name);
+    assertType(
+        'RayaCash\DedicatedAccountTransfer|RayaCash\Payment|RayaCash\Transfer|null',
+        $reconciliation->listed,
+    );
+    assertType('RayaCash\Reconciliation\Returned|null', $reconciliation->returned);
+    assertType('string|null', $reconciliation->returned?->status);
+    assertType('string|null', $reconciliation->returned?->reason);
+    assertType('string|null', $reconciliation->returned?->returned_at);
+    assertType("'returning'", Reconciliation\Returned::STATUS_RETURNING);
+    assertType("'expired_unpaid'", Reconciliation\Returned::REASON_EXPIRED_UNPAID);
+    // Las opciones de siempre, sin la clave de idempotencia (no lleva).
+    assertType(
+        'RayaCash\Reconciliation',
+        $client->reconciliations->create(
+            ['coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ'],
+            ['api_key' => 'raya_sk_live_x', 'timeout' => 30, 'max_network_retries' => 0],
+        ),
+    );
+    // listed sale con instanceof, como el data->object de un evento.
+    $listed = $reconciliation->listed;
+    if ($listed instanceof Payment) {
+        assertType('string', $listed->id);
+    } elseif ($listed instanceof Transfer) {
+        assertType("'inbound'|'outbound'", $listed->direction);
+    } elseif ($listed instanceof DedicatedAccountTransfer) {
+        assertType('string', $listed->dedicated_account);
+    } else {
+        assertType('null', $listed);
+    }
+}
+
+/**
  * Un sandbox, con su clave secreta de prueba: el test helper devuelve un Payment o un
  * ConnectOrder (según el id), y los eventos traen livemode.
  */
@@ -924,6 +981,15 @@ function globalStyle(): void
         DedicatedAccount::closeByCvu('0000123360268641645335', ['idempotency_key' => 'k']),
     );
     assertType('RayaCash\DedicatedAccount', $dedicatedAccount->close());
+    // La conciliación, con la clave secreta global.
+    assertType(
+        'RayaCash\Reconciliation',
+        Reconciliation::create(['coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ']),
+    );
+    assertType(
+        'RayaCash\Reconciliation',
+        Reconciliation::create(['coelsa_id' => 'm8r2 t5w1 z4c7 f0h3 k6n9 pq'], ['timeout' => 30]),
+    );
 }
 
 /**

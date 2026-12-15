@@ -31,6 +31,7 @@ use RayaCash\Merchant;
 use RayaCash\Payment;
 use RayaCash\PspCustomer;
 use RayaCash\RayaClient;
+use RayaCash\Reconciliation;
 use RayaCash\Webhook;
 
 function expectErrors(RayaClient $client, Payment $payment, ?string $header, string $secret): void
@@ -314,6 +315,23 @@ function expectErrors(RayaClient $client, Payment $payment, ?string $header, str
     $dedicatedAccount = DedicatedAccount::retrieve('0000123360268641645335');
     // error: assign.propertyReadOnly: Property RayaCash\DedicatedAccount::$status is not writable
     $dedicatedAccount->status = 'closed';
+
+    // La conciliación: coelsa_id es obligatorio…
+    // error: argument.type: Parameter #1 $params
+    $client->reconciliations->create([]);
+
+    // …y es un string: el COELSA ID tiene letras.
+    // error: argument.type: Parameter #1 $params
+    $client->reconciliations->create(['coelsa_id' => 8812]);
+
+    // Los parámetros van siempre, también con el estilo global.
+    // error: arguments.count: Reconciliation::create() invoked with 0 parameters
+    Reconciliation::create();
+
+    // Los campos se documentan de solo lectura (@property-read).
+    $reconciliation = Reconciliation::create(['coelsa_id' => 'M8R2T5W1Z4C7F0H3K6N9PQ']);
+    // error: assign.propertyReadOnly: Property RayaCash\Reconciliation::$status is not writable
+    $reconciliation->status = 'listed';
 
     // Los nombres de la 1.1.0 (alias deprecados) piden lo mismo que los nuevos: fee es un monto…
     // error: argument.type: Parameter #1 $params

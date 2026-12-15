@@ -36,8 +36,8 @@ final class Requestor
      *     ahí).
      * @param bool $idempotent false para un POST con Authorization que no genera una
      *     Idempotency-Key, porque el servidor no la usa ahí: el test helper del sandbox (simular
-     *     dos veces responde PAYMENT_NOT_PENDING). Quien llama rechaza la idempotency_key de las
-     *     opciones, como oauth->token.
+     *     dos veces responde PAYMENT_NOT_PENDING) y reconciliations->create (es solo una
+     *     consulta). Quien llama rechaza la idempotency_key de las opciones, como oauth->token.
      */
     public function request(
         string $method,
@@ -80,8 +80,18 @@ final class Requestor
         array $query = [],
         array|\stdClass|null $body = null,
         bool $authenticated = true,
+        bool $idempotent = true,
     ): RayaObject {
-        $object = $this->request($method, $path, $query, $body, $options, $class, $authenticated);
+        $object = $this->request(
+            $method,
+            $path,
+            $query,
+            $body,
+            $options,
+            $class,
+            $authenticated,
+            $idempotent,
+        );
         if (!$object instanceof $class) {
             throw self::unexpected($object, ObjectTypes::noun($class));
         }
@@ -215,7 +225,7 @@ final class Requestor
         if ($verb === 'POST') {
             // Una sola clave por llamada, la misma en cada reintento: nunca se ejecuta dos veces.
             // Sin autenticación (oauth->token) o con idempotent en false (el test helper del
-            // sandbox) no se genera: el servidor no la usa ahí.
+            // sandbox y reconciliations->create) no se genera: el servidor no la usa ahí.
             $given = $options->get('idempotency_key');
             if ($given !== null) {
                 $idempotencyKey = Encoding::idempotencyKey($given);

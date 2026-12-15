@@ -30,6 +30,7 @@ use RayaCash\PspDocumentRequest;
 use RayaCash\PspTransfer;
 use RayaCash\RayaClient;
 use RayaCash\RayaObject;
+use RayaCash\Reconciliation;
 use RayaCash\Tests\Support\TestCase;
 use RayaCash\Transfer;
 use RayaCash\User;
@@ -74,6 +75,9 @@ final class ReadmeTest extends TestCase
         'message' => [Invoice\ArcaMessage::class],
         'merchant' => [Merchant::class],
         'dedicatedAccount' => [DedicatedAccount::class],
+        'reconciliation' => [Reconciliation::class],
+        // El objeto donde ya está una transferencia conciliada ($reconciliation->listed).
+        'listed' => [Payment::class, Transfer::class, DedicatedAccountTransfer::class],
         'object' => [
             Payment::class,
             Transfer::class,
@@ -606,7 +610,7 @@ final class ReadmeTest extends TestCase
     }
 
     /**
-     * «Cuentas dedicadas», justo después de «Merchants» (antes de «Raya Connect»): el índice, el
+     * «Cuentas dedicadas», justo después de «Merchants» (antes de «Conciliación»): el índice, el
      * link a la referencia, desde qué versión existe, el flujo en orden (crear, el webhook de lo
      * que llega, consultar y cerrar), API_NOT_ENABLED solo entre sus errores (nunca cómo se
      * habilitan ni un «piloto»), lo que tarda y lo que no se reintenta, el monto fijo, que cerrar
@@ -620,7 +624,7 @@ final class ReadmeTest extends TestCase
         $readme = self::readme();
         self::assertStringContainsString(
             "- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
-                . "- [Raya Connect](#raya-connect)\n",
+                . "- [Conciliación](#conciliación)\n",
             $readme,
         );
         $merchants = strpos($readme, "\n## Merchants\n");
@@ -629,7 +633,7 @@ final class ReadmeTest extends TestCase
         self::assertIsInt($start);
         self::assertSame($start, strpos($readme, "\n## ", $merchants + 1));
         self::assertSame(
-            strpos($readme, "\n## Raya Connect\n"),
+            strpos($readme, "\n## Conciliación\n"),
             strpos($readme, "\n## ", $start + 1),
         );
         $section = self::section($readme, 'Cuentas dedicadas');
@@ -985,8 +989,8 @@ final class ReadmeTest extends TestCase
     }
 
     /**
-     * La sección de la 1.6.2 en el CHANGELOG, la primera, justo antes de la de la 1.6.1: vuelve el
-     * alias elegido de una cuenta dedicada y todo queda como en la 1.6.0. Que la API lo vuelve a
+     * La sección de la 1.6.2 en el CHANGELOG, justo antes de la de la 1.6.1: vuelve el alias
+     * elegido de una cuenta dedicada y todo queda como en la 1.6.0. Que la API lo vuelve a
      * aceptar, que los dos create() vuelven a recibir 'alias' (string|null, con sus reglas; sin
      * él o en null, lo generamos nosotros), ALIAS_UNAVAILABLE de vuelta, con su clase y alias en
      * data.field, el catálogo otra vez en 70 códigos, el README y el ejemplo como en la 1.6.0, y
@@ -997,7 +1001,10 @@ final class ReadmeTest extends TestCase
     {
         $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
         preg_match_all('/^## (\S+)$/m', $changelog, $versions);
-        self::assertSame(['1.6.2', '1.6.1', '1.6.0'], array_slice($versions[1], 0, 3));
+        // Las tres seguidas y en este orden, donde estén: las versiones nuevas van arriba.
+        $at = array_search('1.6.2', $versions[1], true);
+        self::assertIsInt($at);
+        self::assertSame(['1.6.2', '1.6.1', '1.6.0'], array_slice($versions[1], $at, 3));
         $section = self::changelogSection('1.6.2');
         self::assertStringStartsWith(
             "## 1.6.2\n\nCuentas dedicadas: vuelve el alias elegido. La 1.6.1 sacó `alias` de "
@@ -1024,6 +1031,226 @@ final class ReadmeTest extends TestCase
             self::assertStringContainsString($text, $section, $text);
         }
         self::assertDoesNotMatchRegularExpression('/\$account\b/', $section);
+    }
+
+    /**
+     * «Conciliación», justo después de «Cuentas dedicadas» y antes de «Raya Connect»: el índice,
+     * el link a la referencia, desde qué versión existe, dónde está el COELSA ID, que es solo una
+     * consulta, para qué transferencias sirve (y para cuáles no: not_found, salvo la de un cliente
+     * de Raya PSP que ya registramos, que es listed con destination en account y listed en null),
+     * a qué CVU fue cada destination, los 6 estados en el orden de la API con qué hacer (listed es
+     * «registrada», no «cobrada»: se entrega según el status del objeto y nunca con listed en
+     * null; el webhook que llega después de received; returned se devuelve «normalmente» y qué
+     * hacer con cada returned.status; la regla de las 24 horas y que not_found no distingue lo
+     * que no existe de lo ajeno), lo que falla antes de mandar nada y lo que valida la API, la
+     * tabla de métodos, que no lleva Idempotency-Key (también en «Idempotencia»), que todavía no
+     * está en el sandbox (también en la línea de lo que todavía no está) y payer_name en
+     * «Seguridad». El ejemplo del README y el de examples/ miran el status del objeto de listed.
+     * Sin cómo se emiten los CVUs, sin los números de los límites y sin que el banco verifica
+     * nada.
+     */
+    public function testTheReconciliationSectionTellsTheStatusesTheErrorsAndTheSandbox(): void
+    {
+        $readme = self::readme();
+        self::assertStringContainsString(
+            "- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Conciliación](#conciliación)\n"
+                . "- [Raya Connect](#raya-connect)\n",
+            $readme,
+        );
+        $dedicated = strpos($readme, "\n## Cuentas dedicadas\n");
+        $start = strpos($readme, "\n## Conciliación\n");
+        self::assertIsInt($dedicated);
+        self::assertIsInt($start);
+        self::assertSame($start, strpos($readme, "\n## ", $dedicated + 1));
+        self::assertSame(
+            strpos($readme, "\n## Raya Connect\n"),
+            strpos($readme, "\n## ", $start + 1),
+        );
+        $section = self::section($readme, 'Conciliación');
+        self::assertStringContainsString('https://raya.cash/api/reconciliations', $section);
+        self::assertStringContainsString(
+            '`$client->reconciliations` existe desde la 1.7.0.',
+            $section,
+        );
+        foreach (
+            [
+                'Es solo una consulta: no acredita ni devuelve nada.',
+                'en algunos bancos figura como «Código de identificación». Tiene 22 letras y '
+                    . 'números',
+                'es el mismo identificador que `reference` en un `Transfer` y en una '
+                    . '`DedicatedAccountTransfer`',
+                "| `\$client->reconciliations->create(['coelsa_id' => …])` | "
+                    . '`POST /v1/reconciliations` | `Reconciliation` (HTTP 200, también en '
+                    . '`not_found`) |',
+                "| `Reconciliation::create(['coelsa_id' => …])` (estilo global) | "
+                    . '`POST /v1/reconciliations` | Lo mismo |',
+                "`getErrorCode() === 'PARAMETER_INVALID'` y `coelsa_id` en `\$e->getParam()`",
+                "`getErrorCode() === 'BANK_UNAVAILABLE'`",
+                "`getErrorCode() === 'SANDBOX_NOT_SUPPORTED'`",
+                '**No lleva `Idempotency-Key`**',
+                'al CVU de un pago tuyo: de la API, de un link de pago, de Raya.js o de Raya '
+                    . 'Connect a tu nombre.',
+                'No sirve para las transferencias a los CVUs de tus clientes de Raya PSP ni para '
+                    . 'los pagos que tu app de Raya Connect cobra para tus cuentas conectadas: '
+                    . 'esas responden `not_found`.',
+                'esas responden `not_found`. La excepción es una transferencia a un cliente de '
+                    . 'Raya PSP que ya registramos: responde `listed`, con `destination` en '
+                    . '`account` y `listed` en `null`.',
+                '`destination` (`Reconciliation::DESTINATION_*`: `account`, tu CVU: un depósito '
+                    . 'en tu cuenta (o, ya registrada, una transferencia al CVU de un cliente tuyo '
+                    . 'de Raya PSP); `payment`, el CVU de un pago tuyo: de la API, de un link de '
+                    . 'pago, de Raya.js o de Raya Connect a tu nombre; `dedicated_account`, el de '
+                    . 'una de tus cuentas dedicadas; `null` solo en `not_found`)',
+                '  - `listed`: ya la registramos: está en tus movimientos, en el objeto de '
+                    . '`listed`.',
+                'Mirá el `status` de ese objeto: entregá solo con un pago `succeeded`, una '
+                    . 'transferencia `completed` o una transferencia de cuenta dedicada `received` '
+                    . '(un pago `failed` o `refunded`, o una transferencia `returned`, no suman a '
+                    . 'tu saldo).',
+                '`listed` llega en `null` en lo que no tiene un objeto en esta API (por ejemplo, '
+                    . 'un pago de la integración anterior, o una transferencia a una cuenta '
+                    . 'dedicada que no aceptamos y todavía estamos devolviendo).',
+                'Si `listed` es `null`, no la des por cobrada: mirala en Transacciones, en el '
+                    . 'dashboard.',
+                '**No entregues nada con `received`:**',
+                'Si pasaron más de 24 horas, no llega como `received` sino como `support`.',
+                '`transfer.received` en tu CVU',
+                '`payment.succeeded` en un pago (o `payment.failed`, si transfirieron de menos)',
+                '`dedicated_account.transfer_received` en una cuenta dedicada (o '
+                    . '`dedicated_account.transfer_returned`, si no la aceptamos)',
+                '  - `returned`: llegó, pero ningún pago la tomó y no suma a tu saldo. '
+                    . 'Normalmente se la devolvemos automáticamente a quien la hizo: `returned` '
+                    . 'dice en qué está.',
+                'No entregues nada. Con `returning` o `returned`, si quien te pagó todavía te '
+                    . 'debe, pedile que vuelva a pagar; con `review` o `closed`, escribinos a '
+                    . 'soporte@raya.cash con el comprobante.',
+                '`returning`, se la estamos devolviendo; `returned`, se la devolvimos '
+                    . '(`returned_at` dice cuándo); `review`, la estamos revisando antes de '
+                    . 'devolverla; `closed`, no la devolvemos automáticamente: si tenés dudas, '
+                    . 'escribinos a soporte@raya.cash.',
+                'No distinguimos un COELSA ID que no existe de uno de una transferencia a otra '
+                    . 'cuenta',
+                'escribinos a soporte@raya.cash con el comprobante',
+                '`Reconciliation\Transfer`',
+                '`Reconciliation\Returned`',
+                'Las 8 claves llegan siempre.',
+                'Como solo consulta, probala con la clave secreta de tu cuenta (`raya_sk_live_…`).',
+                '[`examples/conciliar-una-transferencia.php`]',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        // listed es «registrada», no «cobrada», y returned se devuelve «normalmente», no siempre.
+        foreach (['ya está en tu cuenta', 'ya la tenés', 'decidí con `status`'] as $text) {
+            self::assertStringNotContainsStringIgnoringCase($text, $readme, $text);
+        }
+        self::assertSame(
+            substr_count($section, 'se la devolvemos automáticamente'),
+            substr_count($section, 'Normalmente se la devolvemos automáticamente'),
+        );
+        // Los 6 estados, en el orden de la API, cada uno con su ítem.
+        $position = 0;
+        foreach (
+            ['listed', 'received', 'returned', 'not_credited', 'support', 'not_found'] as $status
+        ) {
+            $found = strpos($section, "\n  - `{$status}`: ", $position);
+            self::assertNotFalse($found, $status);
+            $position = $found;
+        }
+        // Nada de cómo se emiten los CVUs por dentro, ni el banco que verifica, ni los topes.
+        foreach (['pool', 'interruptor', 'philidor', 'coinag'] as $word) {
+            self::assertStringNotContainsStringIgnoringCase($word, $section, $word);
+        }
+        self::assertDoesNotMatchRegularExpression('/banco (verifica|acepta|rechaza)/iu', $section);
+        self::assertDoesNotMatchRegularExpression(
+            '/\d+ (consultas|por minuto|por hora)/u',
+            $section,
+        );
+        // Un solo ejemplo, con el cliente y coelsa_id.
+        preg_match_all('/^```php\n(.*?)^```$/ms', $section, $blocks);
+        self::assertCount(1, $blocks[1]);
+        self::assertStringContainsString(
+            "\$client->reconciliations->create(['coelsa_id' => \$coelsaId])",
+            $blocks[1][0],
+        );
+        // Ese ejemplo y el de examples/ entregan solo si el objeto de listed suma a tu saldo, y el
+        // de examples/ no promete la devolución con closed.
+        $example = (string) file_get_contents(
+            dirname(__DIR__) . '/examples/conciliar-una-transferencia.php',
+        );
+        foreach (
+            [
+                'Payment::STATUS_SUCCEEDED',
+                'Transfer::STATUS_COMPLETED',
+                'DedicatedAccountTransfer::STATUS_RECEIVED',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $blocks[1][0], $text);
+            self::assertStringContainsString($text, $example, $text);
+        }
+        self::assertStringContainsString(
+            "Returned::STATUS_CLOSED => 'No la devolvemos automáticamente",
+            $example,
+        );
+        self::assertStringNotContainsStringIgnoringCase('ya está en tu cuenta', $example);
+        // Sin Idempotency-Key, también en «Idempotencia»: el tercer POST sin ella.
+        self::assertStringContainsString(
+            'y la [conciliación](#conciliación) (`reconciliations->create`) son los únicos POST '
+                . 'sin `Idempotency-Key`',
+            self::section($readme, 'Idempotencia'),
+        );
+        // Todavía no en el sandbox: en la línea de lo que todavía no está.
+        preg_match(
+            '/^- \*\*Lo que todavía no está disponible en el sandbox:\*\*.*$/mu',
+            self::section($readme, 'Sandbox'),
+            $line,
+        );
+        self::assertStringContainsString(
+            'como la [conciliación](#conciliación) (`reconciliations`), que solo consulta: '
+                . 'probala con la clave secreta de tu cuenta (`raya_sk_live_…`)',
+            $line[0] ?? '',
+        );
+        // Quién transfirió es un dato personal: va en «Seguridad».
+        preg_match(
+            '/^- \*\*En la conciliación,\*\* .*$/mu',
+            self::section($readme, 'Seguridad'),
+            $security,
+        );
+        self::assertStringContainsString('`transfer->payer_name`', $security[0] ?? '');
+        self::assertStringContainsString('no los escribas en logs', $security[0] ?? '');
+    }
+
+    /**
+     * La sección de la 1.7.0 en el CHANGELOG, la primera: la conciliación, con su endpoint, su
+     * clase y las de adentro, el estilo global, que no lleva Idempotency-Key, que no suma códigos
+     * de error (el catálogo sigue en 70), el README y el ejemplo, y sin cambios incompatibles.
+     */
+    public function testTheChangelogTellsTheReconciliations(): void
+    {
+        $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
+        preg_match_all('/^## (\S+)$/m', $changelog, $versions);
+        self::assertSame(['1.7.0', '1.6.2'], array_slice($versions[1], 0, 2));
+        $section = self::changelogSection('1.7.0');
+        self::assertStringStartsWith("## 1.7.0\n\nConciliación: ", $section);
+        foreach (
+            [
+                'Es solo una consulta: no acredita ni devuelve nada.',
+                'Como `rayacash` 1.7.0 para Python y Node.js.',
+                "`\$client->reconciliations->create(['coelsa_id' => …])` llama a "
+                    . '`POST /v1/reconciliations`',
+                'No lleva `Idempotency-Key`',
+                '`Reconciliation` (`"object": "reconciliation"`, `Reconciliation::OBJECT_NAME`)',
+                '`Reconciliation\Transfer`',
+                '`Reconciliation\Returned`',
+                '`Service\ReconciliationService`',
+                '- Estilo global: `Reconciliation::create()`.',
+                'Sin códigos de error nuevos: el catálogo sigue en 70.',
+                '`examples/conciliar-una-transferencia.php`',
+                '- Sin cambios incompatibles.',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
     }
 
     /**

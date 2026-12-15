@@ -23,6 +23,7 @@ use RayaCash\PspCustomerBalance;
 use RayaCash\PspDocumentRequest;
 use RayaCash\PspTransfer;
 use RayaCash\RayaObject;
+use RayaCash\Reconciliation;
 use RayaCash\Transfer;
 use RayaCash\User;
 
@@ -55,6 +56,7 @@ final class ObjectTypes
         'psp.customer_balance' => PspCustomerBalance::class,
         'psp.document_request' => PspDocumentRequest::class,
         'psp.transfer' => PspTransfer::class,
+        'reconciliation' => Reconciliation::class,
         'transfer' => Transfer::class,
         'user' => User::class,
     ];
@@ -78,6 +80,7 @@ final class ObjectTypes
         PspCustomerBalance::class => 'el saldo de un cliente',
         PspDocumentRequest::class => 'un pedido de documentación',
         PspTransfer::class => 'una transferencia de un cliente',
+        Reconciliation::class => 'una conciliación',
         Transfer::class => 'una transferencia',
         User::class => 'un usuario',
     ];
