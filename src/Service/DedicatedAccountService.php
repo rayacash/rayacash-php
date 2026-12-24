@@ -34,7 +34,7 @@ class DedicatedAccountService
 {
     private const PATH = '/v1/dedicated_accounts';
 
-    // El espejo de la API (publicapi/dedicated_params.py): en este orden viaja el body.
+    // El espejo de la API: en ese orden viaja el body.
     private const CREATE_PARAMS = [
         'alias',
         'amount',
@@ -48,10 +48,14 @@ class DedicatedAccountService
     public function __construct(private readonly Requestor $requestor) {}
 
     /**
-     * Crea una cuenta dedicada (POST /v1/dedicated_accounts): un CVU nuevo, que nunca usó nadie,
-     * solo para esta cuenta, con su alias (el que pediste o uno que generamos; si no pediste uno
-     * y no lo pudimos registrar, alias queda en null). Vuelve active (HTTP 201). Puede tardar
-     * hasta 45 s (el timeout por defecto, 65 s, alcanza).
+     * Crea una cuenta dedicada (POST /v1/dedicated_accounts): un CVU solo para esa cuenta, con su
+     * alias (el que pediste o uno que generamos; si no pediste uno y no lo pudimos registrar, alias
+     * queda en null). Vuelve active (HTTP 201). Puede tardar hasta 45 s (el timeout por defecto,
+     * 65 s, alcanza).
+     *
+     * Necesita tu negocio configurado y con su nombre comercial aprobado, en Configuración ›
+     * Negocio: si no, da PermissionDeniedException con getErrorCode() === 'MERCHANT_NOT_CONFIGURED'
+     * o, si solo falta el nombre comercial, 'BUSINESS_NAME_REQUIRED'.
      *
      * Con amount, la cuenta acepta solo transferencias por exactamente ese monto: una por otro
      * monto (más o menos) se la devolvemos a quien la hizo. Sin amount (o en null), acepta
@@ -75,9 +79,7 @@ class DedicatedAccountService
      * idempotency_key, nunca con otra, y si se creó te la devolvemos. Cada alta que intentás,
      * también las que no se crearon, suma a un tope por día: al llegar, RateLimitException con
      * getData()['limit'] === 'daily' y getRetryAfter(). Creá de a una: varias a la vez pueden dar
-     * ApiException con getErrorCode() === 'TEMPORARILY_UNAVAILABLE' y su Retry-After. Sin tu
-     * negocio configurado en Configuración › Negocio, PermissionDeniedException con
-     * getErrorCode() === 'MERCHANT_NOT_CONFIGURED'.
+     * ApiException con getErrorCode() === 'TEMPORARILY_UNAVAILABLE' y su Retry-After.
      *
      * Antes de mandar nada fallan, con \TypeError, un parámetro que no es de la API, una metadata
      * que no es un array asociativo (o un stdClass) y un amount de un tipo que no es un monto (un
@@ -176,11 +178,14 @@ class DedicatedAccountService
 
     /**
      * Cierra una cuenta dedicada (POST /v1/dedicated_accounts/:cvu/close, sin body): queda
-     * closed, con closed_by en account, y te avisamos con dedicated_account.closed. Es
-     * definitivo: no se puede reabrir, el CVU y su alias no se vuelven a usar, y las
-     * transferencias que lleguen después se las devolvemos a quien las hizo
-     * (dedicated_account.transfer_returned, con return_reason en account_closed). Cerrar una
+     * closed, con closed_by en account, y te avisamos con dedicated_account.closed. Es definitivo:
+     * no se puede reabrir, y las transferencias que lleguen después se las devolvemos a quien las
+     * hizo (dedicated_account.transfer_returned, con return_reason en account_closed). Cerrar una
      * cerrada la devuelve igual.
+     *
+     * Su CVU y su alias no se reusan, salvo que tu negocio tenga vencimiento: después de expires_at
+     * pueden pasar a otra cuenta tuya. Si ya venció, no la cierres por su CVU: cerrarías la que hoy
+     * lo tiene.
      *
      * La idempotency_key es opcional pero recomendada.
      *

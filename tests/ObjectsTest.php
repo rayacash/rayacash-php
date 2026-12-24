@@ -20,6 +20,8 @@ use RayaCash\ListObject;
 use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
@@ -897,11 +899,455 @@ final class ObjectsTest extends TestCase
         self::assertSame(Fixtures::PAYMENT_MERCHANT_SUCCEEDED, $payment->toArray());
     }
 
+    // --- Links de pago: Product y PaymentLink -------------------------------------------------
+
     /**
-     * Una cuenta dedicada: sus 14 campos en el orden de la API (cvu, object, alias, holder_name,
+     * Un producto: sus 10 campos en el orden de la API, sin sub-objetos, y el JSON exacto ida y
+     * vuelta; con y sin imagen, y archivado.
+     */
+    public function testProductFieldsInTheOrderOfTheApi(): void
+    {
+        $names = [
+            'id',
+            'object',
+            'status',
+            'name',
+            'description',
+            'unit_price',
+            'currency',
+            'image_url',
+            'created_at',
+            'archived_at',
+        ];
+        $fixtures = [Fixtures::PRODUCT, Fixtures::PRODUCT_WITH_IMAGE, Fixtures::PRODUCT_ARCHIVED];
+        foreach ($fixtures as $fixture) {
+            $product = self::convertAs(Product::class, $fixture);
+            self::assertSame($names, array_keys($product->toArray()));
+            self::assertSame($fixture, $product->toArray());
+            self::assertSame($fixture, self::jsonRoundTrip($product));
+            self::assertSame(
+                json_encode($fixture, JSON_THROW_ON_ERROR),
+                json_encode($product, JSON_THROW_ON_ERROR),
+            );
+            // archived, y solo entonces, con la fecha en que lo archivaste.
+            self::assertSame(
+                $product->status === Product::STATUS_ARCHIVED,
+                $product->archived_at !== null,
+            );
+        }
+        $product = self::convertAs(Product::class, Fixtures::PRODUCT);
+        self::assertSame(
+            [Fixtures::PRODUCT_ID, 'product', Product::STATUS_ACTIVE, 'Remera negra'],
+            [$product->id, $product->object, $product->status, $product->name],
+        );
+        self::assertSame(
+            ['Algodón peinado, talle único.', 15000, 'ARS', null],
+            [$product->description, $product->unit_price, $product->currency, $product->image_url],
+        );
+        self::assertSame('2026-12-23T15:04:05Z', $product->created_at);
+        $archived = self::convertAs(Product::class, Fixtures::PRODUCT_ARCHIVED);
+        self::assertSame(
+            [Product::STATUS_ARCHIVED, null, 15000.5, '2026-12-24T12:00:00Z'],
+            [
+                $archived->status,
+                $archived->description,
+                $archived->unit_price,
+                $archived->archived_at,
+            ],
+        );
+        self::assertStringStartsWith(
+            "RayaCash\\Product Object\n(\n    [id] => " . Fixtures::PRODUCT_ID . "\n",
+            print_r($product, true),
+        );
+    }
+
+    /**
+     * Un link de pago: sus 19 campos en el orden de la API (y los de cada ítem, collect y
+     * after_payment), con el JSON exacto ida y vuelta, en cada forma: con un producto, eliminado,
+     * el de un pedido, una suscripción y uno de monto abierto.
+     */
+    public function testPaymentLinkFieldsInTheOrderOfTheApi(): void
+    {
+        $names = [
+            'id',
+            'object',
+            'status',
+            'title',
+            'checkout_url',
+            'open_amount',
+            'items',
+            'currency',
+            'promotion',
+            'recurring',
+            'max_quantity',
+            'max_payments',
+            'collect',
+            'after_payment',
+            'sold_out',
+            'paid_count',
+            'paid_amount',
+            'created_at',
+            'deactivated_at',
+        ];
+        $fixtures = [
+            Fixtures::PAYMENT_LINK,
+            Fixtures::PAYMENT_LINK_INACTIVE,
+            Fixtures::PAYMENT_LINK_ORDER,
+            Fixtures::PAYMENT_LINK_SUBSCRIPTION,
+            Fixtures::PAYMENT_LINK_OPEN_AMOUNT,
+        ];
+        foreach ($fixtures as $fixture) {
+            $link = self::convertAs(PaymentLink::class, $fixture);
+            self::assertSame($names, array_keys($link->toArray()));
+            foreach ($link->items as $item) {
+                self::assertSame(
+                    ['id', 'product', 'name', 'description', 'unit_price', 'image_url'],
+                    array_keys($item->toArray()),
+                );
+                self::assertMatchesRegularExpression('/\Alit_[0-9A-Za-z]{24}\z/', $item->id);
+            }
+            self::assertSame(
+                ['email', 'dni', 'dni_each', 'phone', 'address'],
+                array_keys($link->collect->toArray()),
+            );
+            self::assertSame(
+                ['type', 'message', 'url'],
+                array_keys($link->after_payment->toArray()),
+            );
+            self::assertSame($fixture, $link->toArray());
+            self::assertSame($fixture, self::jsonRoundTrip($link));
+            self::assertSame(
+                json_encode($fixture, JSON_THROW_ON_ERROR),
+                json_encode($link, JSON_THROW_ON_ERROR),
+            );
+            self::assertMatchesRegularExpression('/\Aplink_[0-9A-Za-z]{24}\z/', $link->id);
+            self::assertMatchesRegularExpression(
+                '#\Ahttps://checkout\.raya\.cash/[a-z0-9]{12}\z#',
+                $link->checkout_url,
+            );
+            // inactive, y solo entonces, con la fecha en que lo apagaste.
+            self::assertSame(
+                $link->status === PaymentLink::STATUS_INACTIVE,
+                $link->deactivated_at !== null,
+            );
+        }
+        // Eliminarlo no le cambia nada más: la misma checkout_url, para volver a activarlo.
+        $changed = array_filter(
+            Fixtures::PAYMENT_LINK_INACTIVE,
+            static fn(mixed $value, string $name): bool => $value
+                !== Fixtures::PAYMENT_LINK[$name],
+            ARRAY_FILTER_USE_BOTH,
+        );
+        self::assertSame(
+            ['status' => 'inactive', 'deactivated_at' => '2026-12-24T12:00:00Z'],
+            $changed,
+        );
+        self::assertMatchesRegularExpression('/\Aprod_[0-9A-Za-z]{24}\z/', Fixtures::PRODUCT_ID);
+    }
+
+    /** Los ítems, la promoción, collect y after_payment, cada uno con su clase. */
+    public function testPaymentLinkNestedObjects(): void
+    {
+        $link = self::convertAs(PaymentLink::class, Fixtures::PAYMENT_LINK_SUBSCRIPTION);
+        self::assertCount(2, $link->items);
+        foreach ($link->items as $item) {
+            self::assertSame(PaymentLink\Item::class, $item::class);
+        }
+        self::assertSame(
+            [
+                ['Club de vinos', 30000, Fixtures::PRODUCT_IMAGE_URL],
+                ['Club de cafés', 18000, null],
+            ],
+            array_map(
+                static fn(PaymentLink\Item $item): array => [
+                    $item->name,
+                    $item->unit_price,
+                    $item->image_url,
+                ],
+                $link->items,
+            ),
+        );
+        self::assertSame(PaymentLink\Promotion::class, get_debug_type($link->promotion));
+        self::assertSame(
+            ['3x2', 3, 2],
+            [$link->promotion?->name, $link->promotion?->buy, $link->promotion?->pay],
+        );
+        self::assertSame(PaymentLink\Collect::class, $link->collect::class);
+        self::assertSame(
+            [true, true, false, false, false],
+            [
+                $link->collect->email,
+                $link->collect->dni,
+                $link->collect->dni_each,
+                $link->collect->phone,
+                $link->collect->address,
+            ],
+        );
+        self::assertSame(PaymentLink\AfterPayment::class, $link->after_payment::class);
+        self::assertSame(
+            [PaymentLink::AFTER_PAYMENT_MESSAGE, '¡Bienvenido al club!', null],
+            [$link->after_payment->type, $link->after_payment->message, $link->after_payment->url],
+        );
+        self::assertSame(
+            [true, false, false, 6, 100],
+            [
+                $link->recurring,
+                $link->open_amount,
+                $link->sold_out,
+                $link->max_quantity,
+                $link->max_payments,
+            ],
+        );
+        self::assertSame([12, 372000], [$link->paid_count, $link->paid_amount]);
+        // Los sub-objetos no traen "object": sueltos, no se reconocen.
+        self::assertArrayNotHasKey('object', $link->collect->toArray());
+        self::assertSame(
+            RayaObject::class,
+            get_debug_type(self::convert(Fixtures::PAYMENT_LINK['collect'])),
+        );
+    }
+
+    /**
+     * Los null: un ítem suelto no tiene product, y sin promoción, sin tope y sin eliminar, null. Un
+     * link de monto abierto no tiene ítems: [], nunca null.
+     */
+    public function testPaymentLinkNulls(): void
+    {
+        $order = self::convertAs(PaymentLink::class, Fixtures::PAYMENT_LINK_ORDER);
+        $item = $order->items[0];
+        self::assertSame(PaymentLink\Item::class, $item::class);
+        self::assertSame(
+            [null, 'Pedido 1042', '3 remeras y envío', 48500.5, null],
+            [$item->product, $item->name, $item->description, $item->unit_price, $item->image_url],
+        );
+        self::assertArrayHasKey('product', $item->toArray());
+        self::assertNull($order->promotion);
+        self::assertArrayHasKey('promotion', $order->toArray());
+        self::assertSame([1, 1], [$order->max_quantity, $order->max_payments]);
+        self::assertSame(
+            [
+                PaymentLink::AFTER_PAYMENT_REDIRECT,
+                null,
+                'https://tienda.example.com/pedidos/1042',
+            ],
+            [
+                $order->after_payment->type,
+                $order->after_payment->message,
+                $order->after_payment->url,
+            ],
+        );
+
+        // El de un producto trae su id (un string), no el Product.
+        $link = self::convertAs(PaymentLink::class, Fixtures::PAYMENT_LINK);
+        self::assertSame(
+            [Fixtures::PAYMENT_LINK_ITEM_ID, Fixtures::PRODUCT_ID],
+            [$link->items[0]->id, $link->items[0]->product],
+        );
+        self::assertSame(
+            [null, null, null],
+            [$link->promotion, $link->max_payments, $link->deactivated_at],
+        );
+        self::assertSame(
+            [null, null],
+            [$link->after_payment->message, $link->after_payment->url],
+        );
+
+        $open = self::convertAs(PaymentLink::class, Fixtures::PAYMENT_LINK_OPEN_AMOUNT);
+        self::assertSame([true, []], [$open->open_amount, $open->items]);
+        self::assertStringContainsString('"items":[]', json_encode($open, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Las constantes de los dos, y su object registrado: también anidados en un objeto sin clase
+     * propia. Un nombre parecido ("payment_links", "payment.link") queda como RayaObject.
+     */
+    public function testProductAndPaymentLinkConstantsAndObjectNames(): void
+    {
+        self::assertSame(
+            ['product', 'payment_link'],
+            [Product::OBJECT_NAME, PaymentLink::OBJECT_NAME],
+        );
+        self::assertSame(
+            ['active', 'archived', 'active', 'inactive'],
+            [
+                Product::STATUS_ACTIVE,
+                Product::STATUS_ARCHIVED,
+                PaymentLink::STATUS_ACTIVE,
+                PaymentLink::STATUS_INACTIVE,
+            ],
+        );
+        self::assertSame(
+            ['message', 'redirect'],
+            [PaymentLink::AFTER_PAYMENT_MESSAGE, PaymentLink::AFTER_PAYMENT_REDIRECT],
+        );
+        // Ni una más: los dos estados de cada uno y los dos after_payment.
+        $names = array_keys((new \ReflectionClass(Product::class))->getConstants());
+        self::assertCount(2, preg_grep('/\ASTATUS_/', $names) ?: []);
+        $names = array_keys((new \ReflectionClass(PaymentLink::class))->getConstants());
+        self::assertCount(2, preg_grep('/\ASTATUS_/', $names) ?: []);
+        self::assertCount(2, preg_grep('/\AAFTER_PAYMENT_/', $names) ?: []);
+
+        $nested = RayaObject::constructFrom([
+            'product' => Fixtures::PRODUCT,
+            'link' => Fixtures::PAYMENT_LINK,
+        ]);
+        self::assertSame(
+            [Product::class, PaymentLink::class],
+            [get_debug_type($nested['product']), get_debug_type($nested['link'])],
+        );
+        foreach (['products', 'payment_links', 'payment.link', 'link', 'product.v2'] as $name) {
+            self::assertSame(
+                RayaObject::class,
+                get_debug_type(self::convert([...Fixtures::PRODUCT, 'object' => $name])),
+            );
+        }
+    }
+
+    /**
+     * Lo que la API sume llega igual: un campo, un status o un after_payment que el SDK todavía no
+     * conoce, también adentro de un ítem.
+     */
+    public function testProductAndPaymentLinkKeepWhatTheSdkDoesNotKnow(): void
+    {
+        $fixture = [...Fixtures::PRODUCT, 'status' => 'draft', 'nuevo_campo' => ['a' => 1]];
+        $product = self::convertAs(Product::class, $fixture);
+        self::assertSame('draft', $product->status);
+        self::assertSame(RayaObject::class, get_debug_type($product['nuevo_campo']));
+        self::assertSame($fixture, $product->toArray());
+
+        $fixture = [
+            ...Fixtures::PAYMENT_LINK,
+            'status' => 'paused',
+            'items' => [[...Fixtures::PAYMENT_LINK['items'][0], 'stock' => 4]],
+            'collect' => [...Fixtures::PAYMENT_LINK['collect'], 'tax_id' => true],
+            'after_payment' => ['type' => 'embed', 'message' => null, 'url' => null, 'html' => 'x'],
+            'nuevo_campo' => 1,
+        ];
+        $link = self::convertAs(PaymentLink::class, $fixture);
+        self::assertSame(
+            ['paused', 'embed', 4, true, 'x', 1],
+            [
+                $link->status,
+                $link->after_payment->type,
+                $link->items[0]['stock'],
+                $link->collect['tax_id'],
+                $link->after_payment['html'],
+                $link['nuevo_campo'],
+            ],
+        );
+        self::assertSame($fixture, $link->toArray());
+        // Un campo que se llama como un método es un campo: $link->delete() sigue siendo el de la
+        // clase.
+        $link = self::convertAs(PaymentLink::class, [...$fixture, 'delete' => 'valor']);
+        self::assertSame('valor', $link['delete']);
+        self::assertContains('delete', get_class_methods($link));
+    }
+
+    /** serialize conserva las clases de adentro, y un clon no comparte sus ítems. */
+    public function testPaymentLinkSerializeAndClone(): void
+    {
+        $link = self::convertAs(PaymentLink::class, Fixtures::PAYMENT_LINK_SUBSCRIPTION);
+        $restored = unserialize(serialize($link));
+        self::assertInstanceOf(PaymentLink::class, $restored);
+        self::assertSame($link->toArray(), $restored->toArray());
+        self::assertSame(PaymentLink\Item::class, $restored->items[0]::class);
+        self::assertSame(PaymentLink\Promotion::class, get_debug_type($restored->promotion));
+        self::assertNull(ObjectToken::of($restored)->requestor());
+
+        $copy = clone $link;
+        $item = $copy->items[0];
+        $item['name'] = 'Otro';
+        $collect = $copy->collect;
+        $collect['email'] = false;
+        self::assertSame(
+            ['Otro', 'Club de vinos'],
+            [$copy->items[0]->name, $link->items[0]->name],
+        );
+        self::assertSame([false, true], [$copy->collect->email, $link->collect->email]);
+        $product = self::convertAs(Product::class, Fixtures::PRODUCT);
+        self::assertInstanceOf(Product::class, unserialize(serialize($product)));
+    }
+
+    /** Las tres listas, con la clase de cada elemento: los pagos de un link son Payment. */
+    public function testPagesOfProductsLinksAndPaymentsOfALink(): void
+    {
+        $pages = [
+            [Fixtures::PRODUCT_LIST, Product::class],
+            [Fixtures::PAYMENT_LINK_LIST, PaymentLink::class],
+            [Fixtures::LINK_PAYMENT_LIST, Payment::class],
+        ];
+        foreach ($pages as [$fixture, $class]) {
+            $page = self::convertAs(ListObject::class, $fixture);
+            self::assertSame([$class, $class], array_map(get_debug_type(...), $page->data));
+            self::assertSame($fixture, self::jsonRoundTrip($page));
+        }
+    }
+
+    /**
+     * Un pago de un link es el Payment de siempre, con sus mismos campos (merchant, siempre en
+     * null): metadata, un array común, trae el link, el ítem y las unidades (un int, tal como lo
+     * manda la API). En uno de monto abierto no hay item.
+     */
+    public function testAPaymentOfALinkIsThePaymentOfAlways(): void
+    {
+        $fixtures = [
+            Fixtures::LINK_PAYMENT_PENDING,
+            Fixtures::LINK_PAYMENT_SUCCEEDED,
+            Fixtures::LINK_PAYMENT_OPEN_AMOUNT,
+        ];
+        foreach ($fixtures as $fixture) {
+            self::assertSame(
+                array_keys(Fixtures::PAYMENT_MERCHANT_PENDING),
+                array_keys($fixture),
+            );
+            $payment = self::convertAs(Payment::class, $fixture);
+            self::assertSame($fixture, $payment->toArray());
+            self::assertSame(
+                [null, null],
+                [$payment->external_reference, $payment->merchant],
+            );
+        }
+        $payment = self::convertAs(Payment::class, Fixtures::LINK_PAYMENT_SUCCEEDED);
+        self::assertSame(
+            [
+                'payment_link' => Fixtures::PAYMENT_LINK_ID,
+                'item' => Fixtures::PAYMENT_LINK_ITEM_ID,
+                'quantity' => 1,
+            ],
+            $payment->metadata,
+        );
+        self::assertSame(Fixtures::LINK_PAYMENT_SUCCEEDED, self::jsonRoundTrip($payment));
+        $open = self::convertAs(Payment::class, Fixtures::LINK_PAYMENT_OPEN_AMOUNT);
+        self::assertSame(
+            ['payment_link' => Fixtures::PAYMENT_LINK_OPEN_AMOUNT['id'], 'quantity' => 1],
+            $open->metadata,
+        );
+    }
+
+    /** Sin eventos nuevos: el pago de un link avisa con el payment.succeeded de siempre. */
+    public function testEventHydratesAPaymentOfALink(): void
+    {
+        $event = Event::constructFrom(Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED);
+        self::assertSame(Event::TYPE_PAYMENT_SUCCEEDED, $event->type);
+        $payment = $event->data->object;
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame(
+            [Payment::STATUS_SUCCEEDED, Fixtures::PAYMENT_LINK_ID],
+            [$payment->status, $payment->metadata['payment_link']],
+        );
+        self::assertSame(Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED, $event->toArray());
+        $names = array_keys((new \ReflectionClass(Event::class))->getConstants());
+        self::assertSame([], preg_grep('/LINK|PRODUCT/', $names));
+    }
+
+    // --- Cuentas dedicadas --------------------------------------------------------------------
+
+    /**
+     * Una cuenta dedicada: sus 15 campos en el orden de la API (cvu, object, alias, holder_name,
      * status, amount, single_use, currency, description, external_reference, metadata,
-     * created_at, closed_at y closed_by), sin id ni sub-objetos, single_use como bool, la
-     * metadata como array común y el JSON exacto ida y vuelta; también la de un solo uso ya usada.
+     * created_at, expires_at, closed_at y closed_by), sin id ni sub-objetos, single_use como bool,
+     * la metadata como array común y el JSON exacto ida y vuelta; también la de un solo uso ya
+     * usada.
      */
     public function testDedicatedAccountFieldsInTheOrderOfTheApi(): void
     {
@@ -920,6 +1366,7 @@ final class ObjectsTest extends TestCase
                 'external_reference',
                 'metadata',
                 'created_at',
+                'expires_at',
                 'closed_at',
                 'closed_by',
             ],
@@ -1000,6 +1447,45 @@ final class ObjectsTest extends TestCase
         self::assertSame(
             json_encode(Fixtures::DEDICATED_ACCOUNT_SINGLE_USE, JSON_THROW_ON_ERROR),
             json_encode($used, JSON_THROW_ON_ERROR),
+        );
+    }
+
+    /**
+     * expires_at (desde la 1.8.0), justo después de created_at: hasta cuándo el CVU es de la
+     * cuenta, en un negocio con vencimiento, o null si no vence. Un evento de antes de que la API
+     * lo sumara no lo trae: la cuenta se arma igual y se lee con ??.
+     */
+    public function testDedicatedAccountExpiresAt(): void
+    {
+        self::assertNull(
+            self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT)->expires_at,
+        );
+        // La que venció sin usarse: la cerramos a esa hora, con closed_by en expired.
+        $expired = self::convertAs(DedicatedAccount::class, Fixtures::DEDICATED_ACCOUNT_EXPIRED);
+        self::assertSame(
+            array_keys(Fixtures::DEDICATED_ACCOUNT),
+            array_keys($expired->toArray()),
+        );
+        self::assertSame(
+            [
+                DedicatedAccount::STATUS_CLOSED,
+                '2026-10-31T13:20:05Z',
+                '2026-10-31T13:20:05Z',
+                DedicatedAccount::CLOSED_BY_EXPIRED,
+            ],
+            [$expired->status, $expired->expires_at, $expired->closed_at, $expired->closed_by],
+        );
+        self::assertSame(Fixtures::DEDICATED_ACCOUNT_EXPIRED, self::jsonRoundTrip($expired));
+
+        $before = Fixtures::DEDICATED_ACCOUNT;
+        unset($before['expires_at']);
+        $old = self::convertAs(DedicatedAccount::class, $before);
+        self::assertNull($old->expires_at ?? null);
+        self::assertSame($before, $old->toArray());
+        self::assertThrows(
+            \OutOfBoundsException::class,
+            static fn() => $old->expires_at,
+            "DedicatedAccount no tiene el campo 'expires_at'.",
         );
     }
 
@@ -1113,13 +1599,14 @@ final class ObjectsTest extends TestCase
             [DedicatedAccount::OBJECT_NAME, DedicatedAccountTransfer::OBJECT_NAME],
         );
         self::assertSame(
-            ['active', 'closed', 'account', 'raya', 'single_use'],
+            ['active', 'closed', 'account', 'raya', 'single_use', 'expired'],
             [
                 DedicatedAccount::STATUS_ACTIVE,
                 DedicatedAccount::STATUS_CLOSED,
                 DedicatedAccount::CLOSED_BY_ACCOUNT,
                 DedicatedAccount::CLOSED_BY_RAYA,
                 DedicatedAccount::CLOSED_BY_SINGLE_USE,
+                DedicatedAccount::CLOSED_BY_EXPIRED,
             ],
         );
         self::assertSame(
@@ -1140,10 +1627,10 @@ final class ObjectsTest extends TestCase
                 DedicatedAccountTransfer::RETURN_REASON_AMOUNT_NOT_SUPPORTED,
             ],
         );
-        // Ni uno más: los dos estados, los 3 closed_by y los 4 motivos de la API.
+        // Ni uno más: los dos estados, los 4 closed_by y los 4 motivos de la API.
         $names = array_keys((new \ReflectionClass(DedicatedAccount::class))->getConstants());
         self::assertCount(2, preg_grep('/\ASTATUS_/', $names) ?: []);
-        self::assertCount(3, preg_grep('/\ACLOSED_BY_/', $names) ?: []);
+        self::assertCount(4, preg_grep('/\ACLOSED_BY_/', $names) ?: []);
         $names = array_keys(
             (new \ReflectionClass(DedicatedAccountTransfer::class))->getConstants(),
         );

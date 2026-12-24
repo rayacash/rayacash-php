@@ -190,8 +190,8 @@ final class Requestor
         bool $idempotent,
     ): Prepared {
         $verb = Text::asciiUpper($method);
-        if ($verb !== 'GET' && $verb !== 'POST') {
-            throw new \ValueError('La API solo acepta GET y POST.');
+        if (!\in_array($verb, ['GET', 'POST', 'DELETE'], true)) {
+            throw new \ValueError('La API solo acepta GET, POST y DELETE.');
         }
         if (!\str_starts_with($path, '/')) {
             throw new \ValueError('La ruta tiene que empezar con /, como /v1/balance.');
@@ -217,6 +217,9 @@ final class Requestor
             if ($verb === 'GET') {
                 throw new \ValueError('Un GET no lleva body: mandá los filtros en params.');
             }
+            if ($verb === 'DELETE') {
+                throw new \ValueError('Un DELETE no lleva body.');
+            }
             $content = Encoding::body($body);
             $headers['Content-Type'] = 'application/json';
         }
@@ -236,6 +239,8 @@ final class Requestor
                 $headers['Idempotency-Key'] = $idempotencyKey;
             }
         } elseif ($options->has('idempotency_key')) {
+            // Un DELETE tampoco la lleva: eliminar dos veces es lo mismo que una, así que se
+            // reintenta como un GET.
             throw new \ValueError('La Idempotency-Key solo va en los POST.');
         }
 

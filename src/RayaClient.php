@@ -23,7 +23,9 @@ use RayaCash\Service\DedicatedAccountService;
 use RayaCash\Service\IdentityService;
 use RayaCash\Service\InvoiceService;
 use RayaCash\Service\OAuthService;
+use RayaCash\Service\PaymentLinkService;
 use RayaCash\Service\PaymentService;
+use RayaCash\Service\ProductService;
 use RayaCash\Service\PspService;
 use RayaCash\Service\ReconciliationService;
 use RayaCash\Service\SandboxHelpersService;
@@ -50,6 +52,10 @@ use RayaCash\Service\UserService;
  *
  * Si cobrás en nombre de empresas que son tus clientes, `$client->payments->merchants` las da de
  * alta (los merchants), y cada pago con merchant sale con un CVU a nombre de su descriptor.
+ *
+ * Con `$client->paymentLinks` creás links de pago: compartís su checkout_url y tu cliente paga por
+ * transferencia en nuestra página. Lo que vendés sale de `$client->products` o va suelto en el
+ * link.
  *
  * Con `$client->dedicatedAccounts`, cada cliente que te paga tiene su propio CVU, fijo (una cuenta
  * dedicada): lo que transfiere se suma a tu saldo como un cobro y te avisamos por webhook.
@@ -90,6 +96,15 @@ class RayaClient
      * las empresas que son tus clientes).
      */
     public readonly PaymentService $payments;
+
+    /** Lo que vendés con tus links de pago, con su precio y su imagen, con tu clave secreta. */
+    public readonly ProductService $products;
+
+    /**
+     * Links de pago: creás uno y compartís su checkout_url, nuestra página, donde tu cliente paga
+     * por transferencia, con tu clave secreta. Cada pago es un Payment.
+     */
+    public readonly PaymentLinkService $paymentLinks;
 
     /**
      * Cuentas dedicadas: un CVU fijo (con su alias) para cada cliente que te paga, con tu clave
@@ -271,6 +286,8 @@ class RayaClient
         $this->balance = new BalanceService($this->requestor);
         $this->transfers = new TransferService($this->requestor);
         $this->payments = new PaymentService($this->requestor);
+        $this->products = new ProductService($this->requestor);
+        $this->paymentLinks = new PaymentLinkService($this->requestor);
         $this->dedicatedAccounts = new DedicatedAccountService($this->requestor);
         $this->reconciliations = new ReconciliationService($this->requestor);
         $this->oauth = new OAuthService($this->requestor);
@@ -291,10 +308,11 @@ class RayaClient
      * Una request a cualquier ruta, con la misma autenticación, reintentos y errores: para
      * endpoints que el SDK todavía no tiene.
      *
-     * `$client->rawRequest('get', '/v1/…', params: ['limit' => 5])` o
-     * `$client->rawRequest('post', '/v1/…', body: ['a' => 1], options: ['idempotency_key' => $k])`.
-     * params va en la query y body, como JSON en el POST. Devuelve el objeto según su "object";
-     * una lista se puede paginar.
+     * `$client->rawRequest('get', '/v1/…', params: ['limit' => 5])`,
+     * `$client->rawRequest('post', '/v1/…', body: ['a' => 1], options: ['idempotency_key' => $k])`
+     * o `$client->rawRequest('delete', '/v1/…')`. params va en la query y body, como JSON en el
+     * POST: un GET y un DELETE no llevan body ni idempotency_key. Devuelve el objeto según su
+     * "object"; una lista se puede paginar.
      *
      * @param array<string, mixed>|null $params
      * @param array<string, mixed>|\stdClass|null $body

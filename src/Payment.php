@@ -40,7 +40,9 @@ use RayaCash\Service\SandboxPaymentHelpersService;
  *     (nunca en un pago de monto abierto).
  * @property-read array<array-key, string> $metadata Tus pares clave-valor ([] si no mandaste).
  *     PHP convierte las claves que parecen enteros ('8812') en int, y "0", "1"… en una lista:
- *     para mandarla de vuelta, (object) $payment->metadata.
+ *     para mandarla de vuelta, (object) $payment->metadata. En un pago de un link de pago dicen
+ *     qué se pagó: payment_link (el id del link), item (el del ítem; no viene en uno de monto
+ *     abierto) y quantity (las unidades: un int, no un string).
  * @property-read string $expires_at Hasta cuándo se puede pagar (ISO 8601 en UTC).
  * @property-read string|null $paid_at
  * @property-read string|null $refunded_at

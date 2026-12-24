@@ -11,6 +11,7 @@ use RayaCash\Exception\ApiException;
 use RayaCash\HttpClient\CurlClient;
 use RayaCash\HttpClient\TransportException;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
 use RayaCash\RayaCash;
 use RayaCash\RayaClient;
 use RayaCash\Tests\Support\Fixtures;
@@ -155,6 +156,70 @@ final class TransportTest extends TestCase
         self::assertSame('', $request['body']);
         self::assertArrayNotHasKey('content-length', $request['headers']);
         self::assertArrayNotHasKey('transfer-encoding', $request['headers']);
+    }
+
+    /** Node: «un DELETE va sin body, Content-Type, Content-Length ni Idempotency-Key». */
+    public function testDeleteSendsNoBodyNorContentType(): void
+    {
+        $link = $this->client('json-200-PAYMENT_LINK_INACTIVE')->paymentLinks->delete(
+            Fixtures::PAYMENT_LINK_ID,
+        );
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame(PaymentLink::STATUS_INACTIVE, $link->status);
+        self::assertSame('req_loopback', $link->getLastResponse()?->requestId);
+        self::assertNull($link->getLastResponse()->idempotencyKey);
+
+        [$request] = $this->requests(1);
+        self::assertSame('DELETE', $request['method']);
+        self::assertSame('/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID, $request['path']);
+        self::assertSame('', $request['body']);
+        self::assertSame(
+            'Bearer ' . Fixtures::TEST_KEY,
+            $request['headers']['authorization'] ?? null,
+        );
+        // PHP: los headers de un GET y ninguno más (ni Content-Length: 0, como un POST sin body).
+        $names = array_keys($request['headers']);
+        sort($names);
+        self::assertSame(
+            ['accept', 'accept-encoding', 'authorization', 'host', 'user-agent'],
+            $names,
+        );
+    }
+
+    /**
+     * Node: «…y se reintenta». La API lo recibió y la conexión se cortó antes de terminar la
+     * respuesta: eliminar dos veces es lo mismo que una, así que va de nuevo, sin clave.
+     */
+    public function testCutDeleteIsRetriedAsAGet(): void
+    {
+        $path = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        // El escenario responde BALANCE la segunda vez: acá importa lo que se mandó.
+        $object = $this->client('cut-once', retries: 1)->rawRequest('delete', $path);
+        self::assertSame('balance', $object['object']);
+        $requests = $this->requests(2);
+        self::assertSame([0.5], $this->sleeps);
+        foreach ($requests as $request) {
+            self::assertSame(['DELETE', $path, ''], [
+                $request['method'],
+                $request['path'],
+                $request['body'],
+            ]);
+            self::assertArrayNotHasKey('content-type', $request['headers']);
+            self::assertArrayNotHasKey('content-length', $request['headers']);
+            self::assertArrayNotHasKey('transfer-encoding', $request['headers']);
+            self::assertArrayNotHasKey('idempotency-key', $request['headers']);
+        }
+
+        $client = $this->client('close', retries: 1);
+        $error = self::assertThrows(
+            ApiConnectionException::class,
+            static fn() => $client->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID),
+            errorCode: 'NETWORK_ERROR',
+        );
+        self::assertTrue($error->shouldRetry());
+        self::assertNull($error->getIdempotencyKey());
+        self::assertStringEndsNotWith(self::POST_HINT, $error->getMessage());
+        self::assertSame(['DELETE', 'DELETE'], array_column($this->requests(2), 'method'));
     }
 
     /**
@@ -434,8 +499,22 @@ final class TransportTest extends TestCase
         $curl->close();
         $balance = $this->client('json-200-BALANCE', curl: $curl)->balance->retrieve();
         self::assertSame(152340.5, $balance->available);
+        // Un DELETE después de un POST con body, y un GET y un POST después de un DELETE.
+        $this->client('json-201-PAYMENT_PENDING', curl: $curl)->payments->create(
+            ['amount' => 15000],
+            ['idempotency_key' => 'k-3'],
+        );
+        $links = $this->client('json-200-PAYMENT_LINK_INACTIVE', curl: $curl)->paymentLinks;
+        $links->delete(Fixtures::PAYMENT_LINK_ID);
+        $links->retrieve(Fixtures::PAYMENT_LINK_ID);
+        $links->delete(Fixtures::PAYMENT_LINK_ID);
+        $links->update(
+            Fixtures::PAYMENT_LINK_ID,
+            ['status' => 'active'],
+            ['idempotency_key' => 'k-4'],
+        );
 
-        [$create, $get, $refund, $again] = $this->requests(4);
+        [$create, $get, $refund, $again] = $requests = $this->requests(9);
         self::assertSame('POST', $create['method']);
         self::assertSame('{"amount":15000,"description":"Pedido #1042"}', $create['body']);
         self::assertSame('application/json', $create['headers']['content-type'] ?? null);
@@ -454,6 +533,31 @@ final class TransportTest extends TestCase
         self::assertSame('0', $refund['headers']['content-length'] ?? null);
         self::assertArrayNotHasKey('content-type', $refund['headers']);
         self::assertSame('k-2', $refund['headers']['idempotency-key'] ?? null);
+
+        [$charge, $delete, $retrieve, $deleteAgain, $update] = array_slice($requests, 4);
+        self::assertSame(['POST', '{"amount":15000}'], [$charge['method'], $charge['body']]);
+        self::assertSame('k-3', $charge['headers']['idempotency-key'] ?? null);
+        $path = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        foreach (['DELETE' => $delete, 'GET' => $retrieve] as $method => $request) {
+            self::assertSame([$method, $path, ''], [
+                $request['method'],
+                $request['path'],
+                $request['body'],
+            ]);
+            self::assertArrayNotHasKey('content-type', $request['headers']);
+            self::assertArrayNotHasKey('content-length', $request['headers']);
+            self::assertArrayNotHasKey('idempotency-key', $request['headers']);
+        }
+        self::assertSame($delete['headers'], $deleteAgain['headers']);
+        self::assertSame('DELETE', $deleteAgain['method']);
+        self::assertSame(['POST', $path, '{"status":"active"}'], [
+            $update['method'],
+            $update['path'],
+            $update['body'],
+        ]);
+        self::assertSame('application/json', $update['headers']['content-type'] ?? null);
+        self::assertSame('19', $update['headers']['content-length'] ?? null);
+        self::assertSame('k-4', $update['headers']['idempotency-key'] ?? null);
     }
 
     /**

@@ -33,7 +33,7 @@ class MerchantService
 {
     private const PATH = '/v1/payments/merchants';
 
-    // El espejo de la API (publicapi/merchant_params.py): en este orden viaja el body…
+    // El espejo de la API: en ese orden viaja el body…
     private const CREATE_PARAMS = ['name', 'descriptor', 'tax_id'];
     private const UPDATE_PARAMS = ['name', 'descriptor'];
     // …y en este, la query. No se filtra por tax_id: sería un dato personal en la URL.

@@ -32,6 +32,8 @@ use RayaCash\Invoice;
 use RayaCash\Merchant;
 use RayaCash\OAuth;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspDocumentRequest;
@@ -113,6 +115,10 @@ function clientStyle(RayaClient $client, \Stringable $decimal): void
     // Node: payment.refund().
     assertType('RayaCash\Payment', $payment->refund());
     assertType('RayaCash\RayaObject', $client->rawRequest('get', '/v1/balance'));
+    assertType(
+        'RayaCash\RayaObject',
+        $client->rawRequest('delete', '/v1/payment_links/plink_x', ['timeout' => 5]),
+    );
 
     $event = $client->constructEvent('{}', 't=1,v1=x', 'whsec_x');
     assertType('RayaCash\Event', $event);
@@ -575,6 +581,262 @@ function merchants(RayaClient $client, Payment $payment): void
     assertType('string|null', $payment->merchant ?? null);
 }
 
+/** Los productos: lo que vendés en tus links de pago, con tu clave secreta. */
+function products(RayaClient $client, \Stringable $decimal): void
+{
+    assertType('RayaCash\Service\ProductService', $client->products);
+    $product = $client->products->create(
+        [
+            'name' => 'Remera negra',
+            'unit_price' => $decimal,
+            'description' => 'Algodón peinado, talle único.',
+            'image_url' => 'https://tienda.example.com/remera-negra.jpg',
+        ],
+        ['idempotency_key' => 'k'],
+    );
+    assertType('RayaCash\Product', $product);
+    assertType('RayaCash\RayaResponse|null', $product->getLastResponse());
+    assertType("'product'", $product->object);
+    assertType("'product'", Product::OBJECT_NAME);
+    assertType('string', $product->id);
+    assertType("'active'|'archived'", $product->status);
+    assertType("'active'", Product::STATUS_ACTIVE);
+    assertType("'archived'", Product::STATUS_ARCHIVED);
+    assertType('string', $product->name);
+    assertType('string|null', $product->description);
+    assertType('float|int', $product->unit_price);
+    assertType('string', $product->currency);
+    assertType('string|null', $product->image_url);
+    assertType('string', $product->created_at);
+    assertType('string|null', $product->archived_at);
+    // El precio, en cualquiera de las formas de un monto; un null vale como «no lo mando».
+    assertType(
+        'RayaCash\Product',
+        $client->products->create(['name' => 'x', 'unit_price' => 15000]),
+    );
+    assertType(
+        'RayaCash\Product',
+        $client->products->create(['name' => 'x', 'unit_price' => 15000.5]),
+    );
+    assertType(
+        'RayaCash\Product',
+        $client->products->create(
+            ['name' => 'x', 'unit_price' => '15000.50', 'description' => null, 'image_url' => null],
+            ['timeout' => 90, 'max_network_retries' => 0],
+        ),
+    );
+    assertType('RayaCash\Product', $client->products->retrieve('prod_x'));
+    assertType('RayaCash\Product', $client->products->retrieve('prod_x', ['timeout' => 10]));
+    $page = $client->products->list(['status' => 'active', 'limit' => 100, 'cursor' => 'c']);
+    assertType('RayaCash\ListObject<RayaCash\Product>', $page);
+    assertType('list<RayaCash\Product>', $page->data);
+    foreach ($page as $item) {
+        assertType('RayaCash\Product', $item);
+    }
+    foreach ($page->autoPagingIter() as $item) {
+        assertType('RayaCash\Product', $item);
+    }
+    assertType('RayaCash\ListObject<RayaCash\Product>', $page->nextPage());
+    assertType('RayaCash\ListObject<RayaCash\Product>', $client->products->list());
+    // update: '' borra la descripción o la imagen, status lo archiva y sin nada no cambia nada.
+    assertType(
+        'RayaCash\Product',
+        $client->products->update('prod_x', ['description' => '', 'image_url' => '']),
+    );
+    assertType(
+        'RayaCash\Product',
+        $client->products->update(
+            'prod_x',
+            ['name' => 'x', 'unit_price' => $decimal, 'status' => Product::STATUS_ARCHIVED],
+            ['idempotency_key' => 'k'],
+        ),
+    );
+    assertType('RayaCash\Product', $client->products->update('prod_x', ['unit_price' => null]));
+    assertType('RayaCash\Product', $client->products->update('prod_x', []));
+    // Desde el producto que ya tenés.
+    assertType('RayaCash\Product', $product->update(['unit_price' => 16500]));
+    assertType(
+        'RayaCash\Product',
+        $product->update(['status' => 'active'], ['idempotency_key' => 'k']),
+    );
+}
+
+/** Los links de pago, con tu clave secreta. Sus pagos son los Payment de siempre. */
+function paymentLinks(RayaClient $client, \Stringable $decimal): void
+{
+    assertType('RayaCash\Service\PaymentLinkService', $client->paymentLinks);
+    $paymentLink = $client->paymentLinks->create(
+        [
+            // Un producto o un ítem suelto, los dos en la misma lista.
+            'items' => [
+                ['product' => 'prod_x'],
+                ['name' => 'Envío', 'unit_price' => $decimal, 'description' => 'A todo el país'],
+            ],
+            'title' => 'Remeras',
+            'open_amount' => false,
+            'promotion' => ['buy' => 3, 'pay' => 2, 'name' => '3x2'],
+            'recurring' => false,
+            'max_quantity' => 6,
+            'max_payments' => 100,
+            'collect' => [
+                'email' => true,
+                'dni' => true,
+                'dni_each' => false,
+                'phone' => true,
+                'address' => null,
+            ],
+            'after_payment' => ['type' => 'message', 'message' => '¡Gracias!'],
+        ],
+        ['idempotency_key' => 'k'],
+    );
+    assertType('RayaCash\PaymentLink', $paymentLink);
+    assertType('RayaCash\RayaResponse|null', $paymentLink->getLastResponse());
+    assertType("'payment_link'", $paymentLink->object);
+    assertType("'payment_link'", PaymentLink::OBJECT_NAME);
+    assertType('string', $paymentLink->id);
+    assertType("'active'|'inactive'", $paymentLink->status);
+    assertType("'active'", PaymentLink::STATUS_ACTIVE);
+    assertType("'inactive'", PaymentLink::STATUS_INACTIVE);
+    assertType('string', $paymentLink->title);
+    assertType('string', $paymentLink->checkout_url);
+    assertType('bool', $paymentLink->open_amount);
+    assertType('string', $paymentLink->currency);
+    assertType('bool', $paymentLink->recurring);
+    assertType('int', $paymentLink->max_quantity);
+    assertType('int|null', $paymentLink->max_payments);
+    assertType('bool', $paymentLink->sold_out);
+    assertType('int', $paymentLink->paid_count);
+    assertType('float|int', $paymentLink->paid_amount);
+    assertType('string', $paymentLink->created_at);
+    assertType('string|null', $paymentLink->deactivated_at);
+    assertType('list<RayaCash\PaymentLink\Item>', $paymentLink->items);
+    foreach ($paymentLink->items as $item) {
+        assertType('string', $item->id);
+        assertType('string|null', $item->product);
+        assertType('string', $item->name);
+        assertType('string|null', $item->description);
+        assertType('float|int', $item->unit_price);
+        assertType('string|null', $item->image_url);
+    }
+    assertType('RayaCash\PaymentLink\Promotion|null', $paymentLink->promotion);
+    assertType('string|null', $paymentLink->promotion?->name);
+    assertType('int|null', $paymentLink->promotion?->buy);
+    assertType('int|null', $paymentLink->promotion?->pay);
+    assertType('RayaCash\PaymentLink\Collect', $paymentLink->collect);
+    assertType('bool', $paymentLink->collect->email);
+    assertType('bool', $paymentLink->collect->dni);
+    assertType('bool', $paymentLink->collect->dni_each);
+    assertType('bool', $paymentLink->collect->phone);
+    assertType('bool', $paymentLink->collect->address);
+    assertType('RayaCash\PaymentLink\AfterPayment', $paymentLink->after_payment);
+    assertType("'message'|'redirect'", $paymentLink->after_payment->type);
+    assertType("'message'", PaymentLink::AFTER_PAYMENT_MESSAGE);
+    assertType("'redirect'", PaymentLink::AFTER_PAYMENT_REDIRECT);
+    assertType('string|null', $paymentLink->after_payment->message);
+    assertType('string|null', $paymentLink->after_payment->url);
+
+    // Una lista que ya tenés armada, un link por pedido y uno de monto abierto (sin ítems).
+    $items = [];
+    foreach (['prod_x', 'prod_y'] as $id) {
+        $items[] = ['product' => $id];
+    }
+    assertType('RayaCash\PaymentLink', $client->paymentLinks->create(['items' => $items]));
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->create([
+            'items' => [['name' => 'Pedido 1042', 'unit_price' => 48500.5]],
+            'max_quantity' => 1,
+            'max_payments' => 1,
+            'after_payment' => [
+                'type' => PaymentLink::AFTER_PAYMENT_REDIRECT,
+                'url' => 'https://tienda.example.com/pedidos/1042',
+            ],
+        ]),
+    );
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->create(['title' => 'Donación', 'open_amount' => true]),
+    );
+    // Los null valen como «no lo mando».
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->create([
+            'items' => [['product' => 'prod_x', 'name' => null, 'unit_price' => null]],
+            'promotion' => null,
+            'max_payments' => null,
+            'collect' => null,
+            'after_payment' => null,
+        ]),
+    );
+    assertType('RayaCash\PaymentLink', $client->paymentLinks->retrieve('plink_x'));
+    $page = $client->paymentLinks->list(['status' => 'inactive', 'limit' => 100, 'cursor' => 'c']);
+    assertType('RayaCash\ListObject<RayaCash\PaymentLink>', $page);
+    assertType('list<RayaCash\PaymentLink>', $page->data);
+    foreach ($page->autoPagingIter() as $item) {
+        assertType('RayaCash\PaymentLink', $item);
+    }
+    assertType('RayaCash\ListObject<RayaCash\PaymentLink>', $page->nextPage());
+    assertType('RayaCash\ListObject<RayaCash\PaymentLink>', $client->paymentLinks->list());
+    // update: max_payments es un int o '' (le saca el tope).
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->update(
+            'plink_x',
+            [
+                'title' => 'Remeras de verano',
+                'max_quantity' => 4,
+                'max_payments' => '',
+                'collect' => ['phone' => false],
+                'after_payment' => ['type' => 'message'],
+                'status' => PaymentLink::STATUS_ACTIVE,
+            ],
+            ['idempotency_key' => 'k'],
+        ),
+    );
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->update('plink_x', ['max_payments' => 100]),
+    );
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->update('plink_x', ['max_payments' => null]),
+    );
+    assertType('RayaCash\PaymentLink', $client->paymentLinks->update('plink_x', []));
+    // delete devuelve el link, ya inactive. No lleva idempotency_key: las demás opciones, sí.
+    assertType('RayaCash\PaymentLink', $client->paymentLinks->delete('plink_x'));
+    assertType(
+        'RayaCash\PaymentLink',
+        $client->paymentLinks->delete('plink_x', ['timeout' => 5, 'max_network_retries' => 0]),
+    );
+    // Los pagos de un link: los Payment de siempre.
+    $payments = $client->paymentLinks->listPayments(
+        'plink_x',
+        ['status' => 'succeeded', 'limit' => 100, 'cursor' => 'c'],
+    );
+    assertType('RayaCash\ListObject<RayaCash\Payment>', $payments);
+    assertType('list<RayaCash\Payment>', $payments->data);
+    foreach ($payments->autoPagingIter() as $payment) {
+        assertType('RayaCash\Payment', $payment);
+    }
+    assertType(
+        'RayaCash\ListObject<RayaCash\Payment>',
+        $client->paymentLinks->listPayments('plink_x'),
+    );
+    // Desde el link que ya tenés.
+    assertType('RayaCash\PaymentLink', $paymentLink->update(['max_payments' => '']));
+    assertType(
+        'RayaCash\PaymentLink',
+        $paymentLink->update(['status' => 'active'], ['idempotency_key' => 'k']),
+    );
+    assertType('RayaCash\PaymentLink', $paymentLink->delete());
+    assertType('RayaCash\PaymentLink', $paymentLink->delete(['timeout' => 5]));
+    assertType('RayaCash\ListObject<RayaCash\Payment>', $paymentLink->listPayments());
+    assertType(
+        'RayaCash\ListObject<RayaCash\Payment>',
+        $paymentLink->listPayments(['status' => 'refunded'], ['timeout' => 5]),
+    );
+}
+
 /**
  * Las cuentas dedicadas: un CVU fijo por cliente, con tu clave secreta. status, closed_by y
  * return_reason son strings abiertos (pueden sumarse valores); single_use, un bool.
@@ -609,10 +871,12 @@ function dedicatedAccounts(RayaClient $client, \Stringable $decimal): void
     assertType('string|null', $dedicatedAccount->external_reference);
     assertType('array<string>', $dedicatedAccount->metadata);
     assertType('string', $dedicatedAccount->created_at);
+    assertType('string|null', $dedicatedAccount->expires_at);
     assertType('string|null', $dedicatedAccount->closed_at);
     assertType('string|null', $dedicatedAccount->closed_by);
     assertType("'raya'", DedicatedAccount::CLOSED_BY_RAYA);
     assertType("'single_use'", DedicatedAccount::CLOSED_BY_SINGLE_USE);
+    assertType("'expired'", DedicatedAccount::CLOSED_BY_EXPIRED);
     // Todo es opcional (sin nada, el body es {}): el monto en cualquiera de sus formas o en null,
     // la metadata como stdClass, y las opciones de siempre, sin la clave de idempotencia.
     assertType('RayaCash\DedicatedAccount', $client->dedicatedAccounts->create());
@@ -969,6 +1233,44 @@ function globalStyle(): void
     assertType(
         'RayaCash\Payment',
         Payment::create(['amount' => 8500, 'merchant' => 'mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H']),
+    );
+    // Los productos y los links de pago, con la clave secreta global. Por id, las acciones son
+    // updateById(), deleteById() y listPaymentsById().
+    $product = Product::create(
+        ['name' => 'Remera negra', 'unit_price' => 15000],
+        ['idempotency_key' => 'k'],
+    );
+    assertType('RayaCash\Product', $product);
+    assertType('RayaCash\Product', Product::retrieve('prod_x'));
+    assertType('RayaCash\ListObject<RayaCash\Product>', Product::list(['status' => 'archived']));
+    assertType('RayaCash\ListObject<RayaCash\Product>', Product::list());
+    assertType('RayaCash\Product', Product::updateById('prod_x', ['image_url' => '']));
+    assertType('RayaCash\Product', $product->update(['status' => 'archived']));
+    assertType(
+        'RayaCash\Product',
+        Product::constructFrom(['object' => 'product', 'id' => 'prod_x']),
+    );
+    $paymentLink = PaymentLink::create(['items' => [['product' => $product->id]]]);
+    assertType('RayaCash\PaymentLink', $paymentLink);
+    assertType('RayaCash\PaymentLink', PaymentLink::retrieve('plink_x'));
+    assertType(
+        'RayaCash\ListObject<RayaCash\PaymentLink>',
+        PaymentLink::list(['status' => 'active', 'limit' => 10]),
+    );
+    assertType(
+        'RayaCash\PaymentLink',
+        PaymentLink::updateById('plink_x', ['max_payments' => ''], ['idempotency_key' => 'k']),
+    );
+    assertType('RayaCash\PaymentLink', PaymentLink::deleteById('plink_x'));
+    assertType('RayaCash\PaymentLink', PaymentLink::deleteById('plink_x', ['timeout' => 5]));
+    assertType(
+        'RayaCash\ListObject<RayaCash\Payment>',
+        PaymentLink::listPaymentsById('plink_x', ['status' => 'succeeded']),
+    );
+    assertType('RayaCash\PaymentLink', $paymentLink->delete());
+    assertType(
+        'RayaCash\PaymentLink',
+        PaymentLink::constructFrom(['object' => 'payment_link', 'id' => 'plink_x']),
     );
     // Las cuentas dedicadas, con la clave secreta global. Por CVU, el cierre es closeByCvu():
     // close() es de la cuenta que ya tenés.

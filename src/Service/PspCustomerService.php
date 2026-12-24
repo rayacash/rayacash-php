@@ -74,7 +74,7 @@ class PspCustomerService
 {
     private const PATH = '/v1/psp/customers';
 
-    // El espejo de la API (pspexternal/api_params.py): en este orden viaja el body…
+    // El espejo de la API: en ese orden viaja el body…
     private const CREATE_PARAMS = [
         'identity_verification',
         'tax_id',

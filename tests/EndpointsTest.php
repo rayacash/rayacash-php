@@ -29,6 +29,8 @@ use RayaCash\ListObject;
 use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
@@ -43,7 +45,7 @@ use RayaCash\Transfer;
 use RayaCash\User;
 use RayaCash\Util\Uuid;
 
-/** Los 46 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
+/** Los 56 endpoints: método, ruta, query, body y headers exactos (test_endpoints.py). */
 final class EndpointsTest extends TestCase
 {
     private const IDEMPOTENCY_KEY = '9b2f6c4e-1d3a-4e8b-a5c7-0f9e8d7c6b5a';
@@ -4502,6 +4504,1652 @@ final class EndpointsTest extends TestCase
         self::assertCount(2, $this->api->requests);
     }
 
+    // --- Links de pago: products y paymentLinks, con la clave secreta --------------------------
+
+    /**
+     * POST /v1/products: el body en el orden de la API (name, unit_price, description e
+     * image_url), no en el de tu array, con una Idempotency-Key por llamada. Vuelve 201 con el
+     * producto active; la imagen, en null hasta que la procesamos.
+     */
+    public function testProductCreate(): void
+    {
+        $this->api->add(201, Fixtures::PRODUCT);
+        $product = $this->api->client()->products->create(
+            [
+                'image_url' => 'https://tienda.example.com/remera-negra.jpg',
+                'description' => 'Algodón peinado, talle único.',
+                'unit_price' => 15000,
+                'name' => 'Remera negra',
+            ],
+            ['idempotency_key' => self::IDEMPOTENCY_KEY],
+        );
+        self::assertSame(Product::class, $product::class);
+        self::assertSame(Fixtures::PRODUCT, $product->toArray());
+        self::assertSame(
+            [Fixtures::PRODUCT_ID, Product::STATUS_ACTIVE, 15000, null],
+            [$product->id, $product->status, $product->unit_price, $product->image_url],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/products'],
+            [$request->method, $request->url],
+        );
+        // El JSON en ASCII: las tildes viajan escapadas, como las escribe json_encode().
+        $description = json_encode('Algodón peinado, talle único.', JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('ó', $description);
+        self::assertSame(
+            '{"name":"Remera negra","unit_price":15000,"description":' . $description
+                . ',"image_url":"https://tienda.example.com/remera-negra.jpg"}',
+            $request->body,
+        );
+        self::assertSame('application/json', $request->header('content-type'));
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertSame(self::IDEMPOTENCY_KEY, $request->header('idempotency-key'));
+        $response = $product->getLastResponse();
+        self::assertNotNull($response);
+        self::assertSame(
+            [self::IDEMPOTENCY_KEY, 201],
+            [$response->idempotencyKey, $response->httpStatus],
+        );
+
+        // Con lo mínimo: un opcional en null no viaja y, sin clave propia, un UUID v4 por llamada.
+        $keys = [];
+        for ($i = 0; $i < 2; $i++) {
+            $this->api->add(201, Fixtures::PRODUCT);
+            $this->api->client()->products->create([
+                'name' => 'Remera negra',
+                'unit_price' => 15000,
+                'description' => null,
+                'image_url' => null,
+            ]);
+            $request = $this->api->last();
+            self::assertSame('{"name":"Remera negra","unit_price":15000}', $request->body);
+            $keys[] = $request->header('idempotency-key') ?? '';
+        }
+        foreach ($keys as $key) {
+            self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        }
+        self::assertCount(2, array_unique($keys));
+    }
+
+    /** @return iterable<string, array{int|float|string|\Stringable, string}> */
+    public static function unitPriceForms(): iterable
+    {
+        yield 'int' => [15000, '15000'];
+        yield 'float' => [15000.5, '15000.5'];
+        yield 'string' => ['15000.50', '15000.5'];
+        yield 'Stringable' => [new FakeDecimal('15000.50'), '15000.5'];
+        yield 'fuera de rango: lo responde la API' => ['0.1', '0.1'];
+        // En PHP 8.4+, también BcMath\Number: ver amountForms().
+        $bcmath = 'BcMath\Number';
+        if (class_exists($bcmath)) {
+            $number = new $bcmath('15000.50');
+            if ($number instanceof \Stringable) {
+                yield 'BcMath\Number' => [$number, '15000.5'];
+            }
+        }
+    }
+
+    /**
+     * unit_price acepta los mismos montos que amount y que el unit_price de Connect, y viaja como
+     * número JSON exacto: el de un producto (al crearlo y al cambiarlo) y el de un ítem suelto.
+     */
+    #[DataProvider('unitPriceForms')]
+    public function testUnitPricesTravelAsExactNumbers(
+        int|float|string|\Stringable $unitPrice,
+        string $expected,
+    ): void {
+        $client = $this->api->client();
+        $this->api->add(201, Fixtures::PRODUCT);
+        $client->products->create(['name' => 'Remera', 'unit_price' => $unitPrice]);
+        self::assertSame(
+            '{"name":"Remera","unit_price":' . $expected . '}',
+            $this->api->last()->body,
+        );
+        $this->api->add(200, Fixtures::PRODUCT);
+        $client->products->update(Fixtures::PRODUCT_ID, ['unit_price' => $unitPrice]);
+        self::assertSame('{"unit_price":' . $expected . '}', $this->api->last()->body);
+        $this->api->add(201, Fixtures::PAYMENT_LINK_ORDER);
+        $client->paymentLinks->create(
+            ['items' => [['name' => 'Remera', 'unit_price' => $unitPrice]]],
+        );
+        self::assertSame(
+            '{"items":[{"name":"Remera","unit_price":' . $expected . '}]}',
+            $this->api->last()->body,
+        );
+    }
+
+    /** @return iterable<string, array{mixed, class-string<\Throwable>, string}> */
+    public static function invalidUnitPrices(): iterable
+    {
+        yield 'bool' => [
+            true,
+            \TypeError::class,
+            'unit_price no puede ser un bool: mandá un número en pesos, como 1500 o 1500.5.',
+        ];
+        yield 'array' => [
+            [15000],
+            \TypeError::class,
+            'unit_price tiene que ser un número en pesos (int, float, string decimal o un decimal '
+                . 'como BcMath\Number o BigDecimal), no array.',
+        ];
+        yield 'texto' => [
+            'quince mil',
+            \ValueError::class,
+            'unit_price "quince mil" no es un número: usá punto decimal y nada más, como '
+                . '"1500.50".',
+        ];
+        yield 'vacío' => [
+            '',
+            \ValueError::class,
+            'unit_price "" no es un número: usá punto decimal y nada más, como "1500.50".',
+        ];
+        yield 'NAN' => [
+            NAN,
+            \ValueError::class,
+            'unit_price tiene que ser un número finito, no NAN.',
+        ];
+    }
+
+    /**
+     * Un unit_price que no es un monto rompería el JSON: falla antes de mandar nada. En un ítem
+     * suelto, con su posición.
+     *
+     * @param class-string<\Throwable> $class
+     */
+    #[DataProvider('invalidUnitPrices')]
+    public function testAUnitPriceThatIsNotAnAmountFailsBeforeSending(
+        mixed $unitPrice,
+        string $class,
+        string $message,
+    ): void {
+        $client = $this->api->client();
+        $error = self::assertThrows(
+            $class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $client->products->create(['name' => 'x', 'unit_price' => $unitPrice]),
+        );
+        self::assertSame($message, $error->getMessage());
+        $error = self::assertThrows(
+            $class,
+            static fn() => $client->products->update(
+                Fixtures::PRODUCT_ID,
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['unit_price' => $unitPrice],
+            ),
+        );
+        self::assertSame($message, $error->getMessage());
+        $items = [
+            ['product' => Fixtures::PRODUCT_ID],
+            ['name' => 'Remera', 'unit_price' => $unitPrice],
+        ];
+        $error = self::assertThrows(
+            $class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $client->paymentLinks->create(['items' => $items]),
+        );
+        self::assertSame("items[1].{$message}", $error->getMessage());
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * Lo que nunca puede andar falla antes de mandar nada: un parámetro que no es de la API (el
+     * status y la moneda los pone ella), la clave entre los parámetros y un unit_price que falta.
+     */
+    public function testProductCreateRejectsWhatCannotWork(): void
+    {
+        $products = $this->api->client()->products;
+        $valid = ['name' => 'Remera negra', 'unit_price' => 15000];
+        self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn() => $products->create(['Remera negra', 15000]),
+            'products->create recibe un array con los nombres de los parámetros, como '
+                . "['name' => 'Remera negra', 'unit_price' => 15000], no una lista.",
+        );
+        $names = 'los parámetros son name, unit_price, description y image_url.';
+        foreach (['status' => 'active', 'currency' => 'ARS'] as $name => $value) {
+            self::assertThrows(
+                \TypeError::class,
+                static fn() => $products->create([...$valid, $name => $value]),
+                "products->create no acepta \"{$name}\": {$names}",
+            );
+        }
+        // Los nombres de Node.js.
+        $camel = ['unitPrice' => 'unit_price', 'imageUrl' => 'image_url'];
+        foreach ($camel as $name => $hint) {
+            self::assertThrows(
+                \TypeError::class,
+                static fn() => $products->create([...$valid, $name => 'x']),
+                "products->create no acepta \"{$name}\" (¿quisiste decir {$hint}?): {$names}",
+            );
+        }
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $products->create([...$valid, 'idempotency_key' => 'k']),
+            'products->create no acepta idempotency_key entre los parámetros: va en las opciones',
+        );
+        $missing = 'unit_price tiene que ser un número en pesos (int, float, string decimal o un '
+            . 'decimal como BcMath\Number o BigDecimal), no null.';
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (a propósito: falta unit_price)
+            static fn() => $products->create(['name' => 'Remera negra']),
+        );
+        self::assertSame($missing, $error->getMessage());
+        $error = self::assertThrows(
+            \TypeError::class,
+            // @phpstan-ignore argument.type (a propósito: unit_price en null)
+            static fn() => $products->create(['name' => 'Remera negra', 'unit_price' => null]),
+        );
+        self::assertSame($missing, $error->getMessage());
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $products->create($valid, ['idempotency_key' => 'con espacios']),
+            'idempotency_key tiene que tener de 1 a 255 caracteres ASCII visibles',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     'create'|'update',
+     *     string,
+     *     string|int,
+     *     string,
+     * }>
+     */
+    public static function productRules(): iterable
+    {
+        $name = 'name tiene que ser un texto de 1 a 120 caracteres, en una sola línea.';
+        yield 'name vacío' => ['create', 'name', '', $name];
+        yield 'name en dos líneas' => ['create', 'name', "Remera\nnegra", $name];
+        yield 'unit_price en 0' => [
+            'create',
+            'unit_price',
+            0,
+            'unit_price tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o '
+                . '1500.5).',
+        ];
+        yield 'image_url sin https' => [
+            'create',
+            'image_url',
+            'http://10.0.0.1/x.jpg',
+            'image_url tiene que ser una URL https:// pública de una imagen JPG o PNG, de hasta '
+                . '2048 caracteres.',
+        ];
+        yield 'status de más' => [
+            'update',
+            'status',
+            'deleted',
+            'status tiene que ser active o archived.',
+        ];
+    }
+
+    /**
+     * Los largos, el rango del precio, la URL y el status los valida la API, no el SDK: llegan tal
+     * como vinieron y vuelven con el campo en getParam().
+     *
+     * @param 'create'|'update' $method
+     */
+    #[DataProvider('productRules')]
+    public function testProductRulesAreLeftToTheApi(
+        string $method,
+        string $field,
+        string|int $value,
+        string $message,
+    ): void {
+        $products = $this->api->client()->products;
+        $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => $field]);
+        $params = $method === 'create'
+            ? [...['name' => 'Remera negra', 'unit_price' => 15000], $field => $value]
+            : [$field => $value];
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $method === 'create'
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ? $products->create($params)
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                : $products->update(Fixtures::PRODUCT_ID, $params),
+            $message,
+            'PARAMETER_INVALID',
+        );
+        self::assertSame(InvalidRequestException::class, $error::class);
+        self::assertSame($field, $error->getParam());
+        self::assertSame($params, $this->api->lastJson());
+        self::assertCount(1, $this->api->requests); // los 4xx no se reintentan
+    }
+
+    public function testProductRetrieve(): void
+    {
+        $this->api->add(200, Fixtures::PRODUCT_WITH_IMAGE);
+        $product = $this->api->client()->products->retrieve(Fixtures::PRODUCT_ID);
+        self::assertSame(Product::class, $product::class);
+        self::assertSame(Fixtures::PRODUCT_WITH_IMAGE, $product->toArray());
+        self::assertSame(Fixtures::PRODUCT_IMAGE_URL, $product->image_url);
+        $request = $this->api->last();
+        self::assertSame(
+            ['GET', 'https://api.raya.cash/v1/products/' . Fixtures::PRODUCT_ID],
+            [$request->method, $request->url],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertNull($request->header('idempotency-key'));
+        self::assertNull($request->header('content-type'));
+        self::assertNull($request->body);
+    }
+
+    public function testProductList(): void
+    {
+        $this->api->add(200, Fixtures::PRODUCT_LIST);
+        $products = $this->api->client()->products;
+        // Los filtros en cualquier orden: la query sale en el de la API.
+        $page = $products->list(['cursor' => 'c1', 'limit' => 10, 'status' => 'active']);
+        self::assertSame(ListObject::class, $page::class);
+        $classes = [];
+        foreach ($page as $product) {
+            $classes[] = $product::class;
+        }
+        self::assertSame([Product::class, Product::class], $classes);
+        self::assertSame(
+            [Product::STATUS_ARCHIVED, 15000.5, '2026-12-24T12:00:00Z'],
+            [$page->data[1]->status, $page->data[1]->unit_price, $page->data[1]->archived_at],
+        );
+        self::assertFalse($page->has_more);
+        self::assertNull($page->next_cursor);
+        $request = $this->api->last();
+        self::assertSame(
+            ['GET', 'https://api.raya.cash/v1/products?status=active&limit=10&cursor=c1'],
+            [$request->method, $request->url],
+        );
+        self::assertNull($request->body);
+        self::assertNull($request->header('idempotency-key'));
+        // Sin filtros, la URL pelada.
+        $this->api->add(200, Fixtures::PRODUCT_LIST);
+        $products->list();
+        self::assertSame('https://api.raya.cash/v1/products', $this->api->last()->url);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * POST /v1/products/:id: solo lo que vino, en el orden de la API, con una Idempotency-Key por
+     * llamada.
+     */
+    public function testProductUpdate(): void
+    {
+        $products = $this->api->client()->products;
+        $this->api->add(200, [...Fixtures::PRODUCT, 'unit_price' => 16500]);
+        $product = $products->update(Fixtures::PRODUCT_ID, ['unit_price' => 16500]);
+        self::assertSame(Product::class, $product::class);
+        self::assertSame(16500, $product->unit_price);
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/products/' . Fixtures::PRODUCT_ID],
+            [$request->method, $request->url],
+        );
+        self::assertSame('{"unit_price":16500}', $request->body);
+        self::assertSame('application/json', $request->header('content-type'));
+        $key = $request->header('idempotency-key') ?? '';
+        self::assertMatchesRegularExpression(self::UUID_V4, $key);
+        self::assertSame($key, $product->getLastResponse()?->idempotencyKey);
+
+        $this->api->add(200, Fixtures::PRODUCT);
+        $products->update(
+            Fixtures::PRODUCT_ID,
+            [
+                'status' => 'active',
+                'image_url' => 'https://tienda.example.com/otra.png',
+                'description' => 'Talle único.',
+                'unit_price' => new FakeDecimal('16500.50'),
+                'name' => 'Remera negra lisa',
+            ],
+            ['idempotency_key' => 'cambio-1'],
+        );
+        $description = json_encode('Talle único.', JSON_THROW_ON_ERROR); // la ú, escapada
+        self::assertSame(
+            '{"name":"Remera negra lisa","unit_price":16500.5,"description":' . $description
+                . ',"image_url":"https://tienda.example.com/otra.png","status":"active"}',
+            $this->api->last()->body,
+        );
+        self::assertSame('cambio-1', $this->api->last()->header('idempotency-key'));
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /** Un '' viaja: borra la descripción o la imagen. Un null no viaja: queda como está. */
+    public function testProductUpdateClearsWithAnEmptyStringAndSkipsNull(): void
+    {
+        $products = $this->api->client()->products;
+        $this->api->add(200, [...Fixtures::PRODUCT, 'description' => null]);
+        $product = $products->update(
+            Fixtures::PRODUCT_ID,
+            ['description' => '', 'image_url' => ''],
+        );
+        self::assertSame('{"description":"","image_url":""}', $this->api->last()->body);
+        self::assertSame([null, null], [$product->description, $product->image_url]);
+
+        // Todo en null (o nada): el body es {} y no cambia nada.
+        $nothing = [
+            'name' => null,
+            'unit_price' => null,
+            'description' => null,
+            'image_url' => null,
+            'status' => null,
+        ];
+        foreach ([$nothing, []] as $params) {
+            $this->api->add(200, Fixtures::PRODUCT);
+            $products->update(Fixtures::PRODUCT_ID, $params);
+            self::assertSame('{}', $this->api->last()->body);
+            self::assertSame('application/json', $this->api->last()->header('content-type'));
+        }
+        self::assertCount(3, $this->api->requests);
+    }
+
+    /** Un producto no se elimina: se archiva con update, y se puede volver a activar. */
+    public function testProductArchiveAndActivate(): void
+    {
+        $products = $this->api->client()->products;
+        self::assertNotContains('delete', get_class_methods($products));
+        $this->api->add(200, Fixtures::PRODUCT_ARCHIVED);
+        $product = $products->update(
+            Fixtures::PRODUCT_ID,
+            ['status' => Product::STATUS_ARCHIVED],
+        );
+        self::assertSame('{"status":"archived"}', $this->api->last()->body);
+        self::assertSame(
+            [Product::STATUS_ARCHIVED, '2026-12-24T12:00:00Z'],
+            [$product->status, $product->archived_at],
+        );
+        $this->api->add(200, Fixtures::PRODUCT);
+        $product = $products->update(Fixtures::PRODUCT_ID, ['status' => Product::STATUS_ACTIVE]);
+        self::assertSame('{"status":"active"}', $this->api->last()->body);
+        self::assertSame(
+            [Product::STATUS_ACTIVE, null],
+            [$product->status, $product->archived_at],
+        );
+    }
+
+    /** Lo que update no acepta falla antes de mandar nada, con el nombre del parámetro. */
+    public function testProductUpdateRejectsWhatCannotWork(): void
+    {
+        $products = $this->api->client()->products;
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $products->update(Fixtures::PRODUCT_ID, ['currency' => 'USD']),
+            'products->update no acepta "currency": los parámetros son name, unit_price, '
+                . 'description, image_url y status.',
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $products->update(Fixtures::PRODUCT_ID, ['Remera negra']),
+            'products->update recibe un array con los nombres de los parámetros, como '
+                . "['unit_price' => 18000], no una lista.",
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $products->update(
+                Fixtures::PRODUCT_ID,
+                ['name' => 'Remera', 'idempotencyKey' => 'k'],
+            ),
+            'products->update no acepta idempotencyKey entre los parámetros: va en las opciones',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /** POST /v1/payment_links con un producto tuyo: vuelve 201 con el link y su checkout_url. */
+    public function testPaymentLinkCreateWithAProduct(): void
+    {
+        $this->api->add(201, Fixtures::PAYMENT_LINK);
+        $link = $this->api->client()->paymentLinks->create(
+            ['items' => [['product' => Fixtures::PRODUCT_ID]]],
+            ['idempotency_key' => self::IDEMPOTENCY_KEY],
+        );
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame(Fixtures::PAYMENT_LINK, $link->toArray());
+        self::assertSame(
+            [Fixtures::PAYMENT_LINK_ID, PaymentLink::STATUS_ACTIVE],
+            [$link->id, $link->status],
+        );
+        self::assertSame(Fixtures::PAYMENT_LINK_CHECKOUT_URL, $link->checkout_url);
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/payment_links'],
+            [$request->method, $request->url],
+        );
+        self::assertSame(
+            '{"items":[{"product":"prod_8kJ2mNq4RsTuVwXyZaBcDeFg"}]}',
+            $request->body,
+        );
+        self::assertSame('application/json', $request->header('content-type'));
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertSame(self::IDEMPOTENCY_KEY, $request->header('idempotency-key'));
+        $response = $link->getLastResponse();
+        self::assertNotNull($response);
+        self::assertSame(
+            [self::IDEMPOTENCY_KEY, 201],
+            [$response->idempotencyKey, $response->httpStatus],
+        );
+    }
+
+    /**
+     * Con todo: el body va en el orden de la API, no en el de tu array, también adentro de cada
+     * ítem y de cada objeto.
+     */
+    public function testPaymentLinkCreateWithEveryParam(): void
+    {
+        $this->api->add(201, Fixtures::PAYMENT_LINK_SUBSCRIPTION);
+        $link = $this->api->client()->paymentLinks->create([
+            'after_payment' => ['message' => '¡Bienvenido al club!', 'type' => 'message'],
+            'collect' => ['dni' => true, 'email' => true],
+            'max_payments' => 100,
+            'max_quantity' => 6,
+            'recurring' => true,
+            'promotion' => ['name' => '3x2', 'pay' => 2, 'buy' => 3],
+            'open_amount' => false,
+            'title' => 'Club de vinos y 1 más',
+            'items' => [
+                ['product' => 'prod_4CdEfGhJkLmNpQrStUvWxYzA'],
+                ['product' => Fixtures::PRODUCT_ID],
+            ],
+        ]);
+        // El JSON en ASCII: la á y el ¡ viajan escapados.
+        $title = json_encode('Club de vinos y 1 más', JSON_THROW_ON_ERROR);
+        $message = json_encode('¡Bienvenido al club!', JSON_THROW_ON_ERROR);
+        self::assertSame(
+            '{"items":[{"product":"prod_4CdEfGhJkLmNpQrStUvWxYzA"},'
+                . '{"product":"prod_8kJ2mNq4RsTuVwXyZaBcDeFg"}],"title":' . $title
+                . ',"open_amount":false,"promotion":{"buy":3,"pay":2,"name":"3x2"},'
+                . '"recurring":true,"max_quantity":6,"max_payments":100,'
+                . '"collect":{"email":true,"dni":true},'
+                . '"after_payment":{"type":"message","message":' . $message . '}}',
+            $this->api->last()->body,
+        );
+        self::assertMatchesRegularExpression(
+            self::UUID_V4,
+            $this->api->last()->header('idempotency-key') ?? '',
+        );
+        self::assertSame(
+            ['Club de vinos', 'Club de cafés'],
+            array_map(static fn(PaymentLink\Item $item): string => $item->name, $link->items),
+        );
+        self::assertSame(
+            ['3x2', 3, 2],
+            [$link->promotion?->name, $link->promotion?->buy, $link->promotion?->pay],
+        );
+        self::assertSame([12, 372000], [$link->paid_count, $link->paid_amount]);
+    }
+
+    /** Un link por pedido: un ítem suelto (no crea un producto). Se agota con el primer pago. */
+    public function testPaymentLinkCreateForAnOrder(): void
+    {
+        $this->api->add(201, Fixtures::PAYMENT_LINK_ORDER);
+        $link = $this->api->client()->paymentLinks->create(
+            [
+                'items' => [
+                    [
+                        'name' => 'Pedido 1042',
+                        'unit_price' => new FakeDecimal('48500.50'),
+                        'description' => '3 remeras y envío',
+                    ],
+                ],
+                'max_quantity' => 1,
+                'max_payments' => 1,
+                'collect' => ['email' => true, 'phone' => true, 'address' => true],
+                'after_payment' => [
+                    'type' => 'redirect',
+                    'url' => 'https://tienda.example.com/pedidos/1042',
+                ],
+            ],
+            ['idempotency_key' => 'pedido-1042-link'],
+        );
+        $description = json_encode('3 remeras y envío', JSON_THROW_ON_ERROR); // la í, escapada
+        self::assertSame(
+            '{"items":[{"name":"Pedido 1042","unit_price":48500.5,"description":' . $description
+                . '}],"max_quantity":1,"max_payments":1,'
+                . '"collect":{"email":true,"phone":true,"address":true},'
+                . '"after_payment":{"type":"redirect",'
+                . '"url":"https://tienda.example.com/pedidos/1042"}}',
+            $this->api->last()->body,
+        );
+        self::assertSame('pedido-1042-link', $this->api->last()->header('idempotency-key'));
+        self::assertNull($link->items[0]->product);
+        self::assertSame([1, 1], [$link->max_quantity, $link->max_payments]);
+        self::assertSame(PaymentLink::AFTER_PAYMENT_REDIRECT, $link->after_payment->type);
+        self::assertSame('https://tienda.example.com/pedidos/1042', $link->after_payment->url);
+    }
+
+    /** De monto abierto: sin items. Un null no viaja; un false, sí. */
+    public function testPaymentLinkCreateWithAnOpenAmount(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $this->api->add(201, Fixtures::PAYMENT_LINK_OPEN_AMOUNT);
+        $link = $paymentLinks->create(
+            ['open_amount' => true, 'title' => 'Donación', 'items' => null],
+        );
+        $title = json_encode('Donación', JSON_THROW_ON_ERROR);
+        self::assertSame(
+            '{"title":' . $title . ',"open_amount":true}',
+            $this->api->last()->body,
+        );
+        self::assertSame([true, []], [$link->open_amount, $link->items]);
+
+        $this->api->add(201, Fixtures::PAYMENT_LINK);
+        $paymentLinks->create([
+            'items' => [['product' => Fixtures::PRODUCT_ID]],
+            'title' => null,
+            'promotion' => null,
+            'recurring' => false,
+            'max_quantity' => null,
+            'max_payments' => null,
+            'collect' => null,
+            'after_payment' => null,
+        ]);
+        self::assertSame(
+            '{"items":[{"product":"prod_8kJ2mNq4RsTuVwXyZaBcDeFg"}],"recurring":false}',
+            $this->api->last()->body,
+        );
+    }
+
+    /**
+     * Adentro de un ítem o de un objeto, lo mismo: un null no viaja y un '' sí. Un objeto vacío
+     * viaja como {} (un [] de PHP sería una lista, y la API la rechaza) y tu array no cambia.
+     */
+    public function testPaymentLinkNestedObjectsTravelAsObjects(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $items = [['name' => 'Remera', 'unit_price' => '15000.50', 'description' => null]];
+        $before = $items;
+        $this->api->add(201, Fixtures::PAYMENT_LINK_ORDER);
+        $paymentLinks->create([
+            'items' => $items,
+            'collect' => [],
+            'after_payment' => ['type' => 'message', 'message' => ''],
+        ]);
+        self::assertSame(
+            '{"items":[{"name":"Remera","unit_price":15000.5}],"collect":{},'
+                . '"after_payment":{"type":"message","message":""}}',
+            $this->api->last()->body,
+        );
+        self::assertSame($before, $items);
+
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $paymentLinks->update(
+            Fixtures::PAYMENT_LINK_ID,
+            ['collect' => ['email' => null, 'phone' => false]],
+        );
+        self::assertSame('{"collect":{"phone":false}}', $this->api->last()->body);
+    }
+
+    /**
+     * Lo que nunca puede andar falla antes de mandar nada: unos items que no son una lista, un
+     * product que no es un string, un objeto que no es un array y una clave que no es de la API.
+     */
+    public function testPaymentLinkCreateRejectsWhatCannotWork(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan: los casos de abajo)
+        $create = static fn(array $params): PaymentLink => $paymentLinks->create($params);
+        $item = ['product' => Fixtures::PRODUCT_ID];
+        $product = Product::constructFrom(Fixtures::PRODUCT);
+        $list = "items tiene que ser una lista de ítems, como [['product' => 'prod_…']], no ";
+        $shape = "tiene que ser un array con product o con name y unit_price, como ['product' => "
+            . "'prod_…'] o ['name' => 'Pedido 1042', 'unit_price' => 48500.5], no ";
+        $id = 'tiene que ser un string con el id de un producto (prod_…), no ';
+        $names = 'los parámetros son items, title, open_amount, promotion, recurring, '
+            . 'max_quantity, max_payments, collect y after_payment.';
+        $cases = [
+            [
+                [$item],
+                'paymentLinks->create recibe un array con los nombres de los parámetros, como '
+                    . "['items' => [['product' => 'prod_…']]], no una lista.",
+            ],
+            [['items' => $item], "{$list}array."],
+            [['items' => Fixtures::PRODUCT_ID], "{$list}string."],
+            [['items' => [Fixtures::PRODUCT_ID]], "items[0] {$shape}string."],
+            [['items' => [$item, [Fixtures::PRODUCT_ID]]], "items[1] {$shape}array."],
+            [['items' => [$item, ['product' => 1042]]], "items[1].product {$id}int."],
+            // El error más común: el Product entero en vez de su id.
+            [['items' => [['product' => $product]]], "items[0].product {$id}RayaCash\Product."],
+            [
+                ['items' => [[...$item, 'quantity' => 2]]],
+                'items[0] no acepta "quantity": los parámetros son product, name, unit_price y '
+                    . 'description.',
+            ],
+            [
+                ['items' => [['name' => 'Remera', 'unitPrice' => 15000]]],
+                'items[0] no acepta "unitPrice" (¿quisiste decir unit_price?): los parámetros son '
+                    . 'product, name, unit_price y description.',
+            ],
+            [
+                ['items' => [$item], 'promotion' => '3x2'],
+                "promotion tiene que ser un array, como ['buy' => 3, 'pay' => 2], no string.",
+            ],
+            [
+                ['items' => [$item], 'promotion' => [3, 2]],
+                'promotion recibe un array con los nombres de los parámetros, como '
+                    . "['buy' => 3, 'pay' => 2], no una lista.",
+            ],
+            [
+                ['items' => [$item], 'collect' => ['email']],
+                "collect recibe un array con los nombres de los parámetros, como ['email' => "
+                    . 'true], no una lista.',
+            ],
+            [
+                ['items' => [$item], 'collect' => ['telefono' => true]],
+                'collect no acepta "telefono": los parámetros son email, dni, dni_each, phone y '
+                    . 'address.',
+            ],
+            [
+                ['items' => [$item], 'collect' => ['dniEach' => true]],
+                'collect no acepta "dniEach" (¿quisiste decir dni_each?): los parámetros son '
+                    . 'email, dni, dni_each, phone y address.',
+            ],
+            [
+                ['items' => [$item], 'after_payment' => 'https://tienda.example.com'],
+                "after_payment tiene que ser un array, como ['type' => 'message', 'message' => "
+                    . "'¡Gracias!'], no string.",
+            ],
+            [
+                ['items' => [$item], 'after_payment' => ['redirect' => 'https://x.example']],
+                'after_payment no acepta "redirect": los parámetros son type, message y url.',
+            ],
+            // Lo que el alta no recibe y los nombres de Node.js.
+            [
+                ['items' => [$item], 'status' => 'active'],
+                "paymentLinks->create no acepta \"status\": {$names}",
+            ],
+            [
+                ['items' => [$item], 'metadata' => ['pedido' => '1042']],
+                "paymentLinks->create no acepta \"metadata\": {$names}",
+            ],
+            [
+                ['items' => [$item], 'maxPayments' => 1],
+                'paymentLinks->create no acepta "maxPayments" (¿quisiste decir max_payments?): '
+                    . $names,
+            ],
+            [
+                ['items' => [$item], 'idempotency_key' => 'k'],
+                'paymentLinks->create no acepta idempotency_key entre los parámetros: va en las '
+                    . "opciones, el último argumento (['idempotency_key' => …]).",
+            ],
+        ];
+        foreach ($cases as [$params, $message]) {
+            $error = self::assertThrows(\TypeError::class, static fn() => $create($params));
+            self::assertSame($message, $error->getMessage());
+        }
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $paymentLinks->create(['items' => [$item]], ['idempotency_key' => '']),
+            'idempotency_key tiene que tener de 1 a 255 caracteres ASCII visibles',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     'create'|'update',
+     *     string,
+     *     array<string, mixed>,
+     *     string,
+     * }>
+     */
+    public static function paymentLinkRules(): iterable
+    {
+        $item = ['product' => Fixtures::PRODUCT_ID];
+        $itemMessage = 'Cada ítem lleva product (el id de un producto), o name y unit_price.';
+        yield 'sin items' => [
+            'create',
+            'items',
+            ['items' => []],
+            'items tiene que ser una lista de 1 a 20 productos.',
+        ];
+        yield 'un ítem con las dos formas' => [
+            'create',
+            'items[0]',
+            ['items' => [[...$item, 'name' => 'Remera']]],
+            $itemMessage,
+        ];
+        yield 'max_quantity en 11' => [
+            'create',
+            'max_quantity',
+            ['items' => [$item], 'max_quantity' => 11],
+            'max_quantity tiene que ser un número entero de 1 a 10.',
+        ];
+        yield 'collect.dni_each sin dni' => [
+            'create',
+            'collect.dni_each',
+            ['items' => [$item], 'collect' => ['dni_each' => true]],
+            'Para pedir collect.dni_each, mandá también collect.dni en true.',
+        ];
+        yield 'after_payment.url en http' => [
+            'create',
+            'after_payment.url',
+            [
+                'items' => [$item],
+                'after_payment' => ['type' => 'redirect', 'url' => 'http://tienda.example.com'],
+            ],
+            'after_payment.url tiene que ser una URL https:// de hasta 2048 caracteres, sin '
+                . 'usuario, contraseña ni espacios.',
+        ];
+        yield 'max_payments en 0' => [
+            'update',
+            'max_payments',
+            ['max_payments' => 0],
+            'max_payments tiene que ser un número entero de 1 a 100000.',
+        ];
+        yield 'status de más' => [
+            'update',
+            'status',
+            ['status' => 'deleted'],
+            'status tiene que ser active o inactive.',
+        ];
+    }
+
+    /**
+     * Ni rangos ni reglas: viajan tal cual y responde la API, que nombra el campo entero en
+     * getParam().
+     *
+     * @param 'create'|'update' $method
+     * @param array<string, mixed> $params
+     */
+    #[DataProvider('paymentLinkRules')]
+    public function testPaymentLinkRulesAreLeftToTheApi(
+        string $method,
+        string $field,
+        array $params,
+        string $message,
+    ): void {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $this->api->addError(400, 'PARAMETER_INVALID', $message, ['field' => $field]);
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $method === 'create'
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ? $paymentLinks->create($params)
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                : $paymentLinks->update(Fixtures::PAYMENT_LINK_ID, $params),
+            $message,
+            'PARAMETER_INVALID',
+        );
+        self::assertSame($field, $error->getParam());
+        self::assertSame($params, $this->api->lastJson());
+        self::assertCount(1, $this->api->requests);
+    }
+
+    /** Un ítem sin un campo viaja sin él: lo reclama la API, que nombra el ítem. */
+    public function testPaymentLinkItemsWithAMissingFieldAreLeftToTheApi(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $this->api->addError(
+            400,
+            'PARAMETER_MISSING',
+            'Falta el parámetro items[1].unit_price.',
+            ['field' => 'items[1].unit_price'],
+        );
+        $error = self::assertThrows(
+            InvalidRequestException::class,
+            static fn() => $paymentLinks->create(
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['items' => [['product' => Fixtures::PRODUCT_ID], ['name' => 'Remera'], []]],
+            ),
+            errorCode: 'PARAMETER_MISSING',
+        );
+        self::assertSame('items[1].unit_price', $error->getParam());
+        self::assertSame(
+            '{"items":[{"product":"prod_8kJ2mNq4RsTuVwXyZaBcDeFg"},{"name":"Remera"},{}]}',
+            $this->api->last()->body,
+        );
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     int,
+     *     string,
+     *     string,
+     *     array<string, mixed>|null,
+     *     class-string<RayaException>,
+     * }>
+     */
+    public static function paymentLinkCreateErrors(): iterable
+    {
+        yield 'PRODUCT_NOT_FOUND' => [
+            404,
+            'PRODUCT_NOT_FOUND',
+            'No encontramos ese producto.',
+            ['field' => 'items[0].product'],
+            NotFoundException::class,
+        ];
+        yield 'PRODUCT_ARCHIVED' => [
+            409,
+            'PRODUCT_ARCHIVED',
+            'Ese producto está archivado. Volvé a activarlo o usá otro.',
+            ['field' => 'items[0].product'],
+            ConflictException::class,
+        ];
+        yield 'MERCHANT_NOT_CONFIGURED' => [
+            403,
+            'MERCHANT_NOT_CONFIGURED',
+            'Debes configurar los datos de tu negocio (industria, sitio web y descripción del '
+                . "producto) en 'https://raya.cash/dashboard/settings/business' para usar este "
+                . 'endpoint',
+            ['missing' => ['website']],
+            PermissionDeniedException::class,
+        ];
+        yield 'BUSINESS_NAME_REQUIRED' => [
+            403,
+            'BUSINESS_NAME_REQUIRED',
+            'Debes configurar tu nombre comercial en '
+                . "'https://raya.cash/dashboard/settings/business' para usar este endpoint",
+            ['missing' => ['business_name']],
+            PermissionDeniedException::class,
+        ];
+        yield 'LIMIT_EXCEEDED' => [
+            422,
+            'LIMIT_EXCEEDED',
+            'Llegaste al máximo de links de pago activos. Eliminá los que ya no uses.',
+            ['limit' => 'payment_links', 'max' => 10000],
+            UnprocessableEntityException::class,
+        ];
+        yield 'IDEMPOTENCY_KEY_REUSED' => [
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            'Ya usaste esta Idempotency-Key con otros datos. Usá una clave nueva para cada '
+                . 'operación.',
+            null,
+            IdempotencyException::class,
+        ];
+        yield 'API_UNAVAILABLE' => [
+            503,
+            'API_UNAVAILABLE',
+            'La API no está disponible en este momento. Probá de nuevo más tarde.',
+            null,
+            ApiException::class,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed>|null $data
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('paymentLinkCreateErrors')]
+    public function testPaymentLinkCreateErrorsAreNotRetried(
+        int $status,
+        string $code,
+        string $message,
+        ?array $data,
+        string $class,
+    ): void {
+        $this->api->addError($status, $code, $message, $data);
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $error = self::assertThrows(
+            $class,
+            static fn() => $paymentLinks->create(
+                ['items' => [['product' => Fixtures::PRODUCT_ID]]],
+                ['idempotency_key' => 'link-1'],
+            ),
+            errorCode: $code,
+        );
+        // La clase exacta: un 409 de un producto archivado no es un IdempotencyException.
+        self::assertSame($class, $error::class);
+        self::assertSame($status, $error->getHttpStatus());
+        self::assertSame($message, $error->getMessage());
+        self::assertSame($data, $error->getData());
+        if ($error instanceof InvalidRequestException) {
+            self::assertSame('items[0].product', $error->getParam());
+        }
+        self::assertSame('link-1', $error->getIdempotencyKey());
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    public function testPaymentLinkCreateRetriesWithTheSameKey(): void
+    {
+        $this->api->addError(503, 'TEMPORARILY_UNAVAILABLE', headers: ['Retry-After' => '5']);
+        $this->api->failWith(TransportException::network('cortado'));
+        $this->api->add(201, Fixtures::PAYMENT_LINK);
+        $link = $this->api->client()->paymentLinks->create(
+            ['items' => [['product' => Fixtures::PRODUCT_ID]]],
+        );
+        self::assertSame(Fixtures::PAYMENT_LINK_ID, $link->id);
+        self::assertCount(3, $this->api->requests);
+        $keys = [];
+        $bodies = [];
+        foreach ($this->api->requests as $request) {
+            $keys[] = $request->header('idempotency-key') ?? '';
+            $bodies[] = $request->body;
+        }
+        self::assertMatchesRegularExpression(self::UUID_V4, $keys[0]);
+        self::assertCount(1, array_unique($keys));
+        self::assertCount(1, array_unique($bodies));
+        self::assertSame([5.0, 1.0], $this->sleeps);
+    }
+
+    public function testPaymentLinkRetrieve(): void
+    {
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $link = $this->api->client()->paymentLinks->retrieve(Fixtures::PAYMENT_LINK_ID);
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame(Fixtures::PAYMENT_LINK, $link->toArray());
+        $request = $this->api->last();
+        self::assertSame(
+            ['GET', 'https://api.raya.cash/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID],
+            [$request->method, $request->url],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        self::assertNull($request->header('idempotency-key'));
+        self::assertNull($request->header('content-type'));
+        self::assertNull($request->body);
+    }
+
+    public function testPaymentLinkList(): void
+    {
+        $this->api->add(200, Fixtures::PAYMENT_LINK_LIST);
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $page = $paymentLinks->list(['cursor' => 'c1', 'limit' => 10, 'status' => 'inactive']);
+        self::assertSame(ListObject::class, $page::class);
+        $classes = [];
+        foreach ($page as $link) {
+            $classes[] = $link::class;
+        }
+        self::assertSame([PaymentLink::class, PaymentLink::class], $classes);
+        // Del más nuevo al más viejo.
+        self::assertSame(
+            [Fixtures::PAYMENT_LINK_ORDER['id'], Fixtures::PAYMENT_LINK_ID],
+            [$page->data[0]->id, $page->data[1]->id],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['GET', 'https://api.raya.cash/v1/payment_links?status=inactive&limit=10&cursor=c1'],
+            [$request->method, $request->url],
+        );
+        self::assertNull($request->body);
+        self::assertNull($request->header('idempotency-key'));
+        // Sin filtros, la URL pelada.
+        $this->api->add(200, Fixtures::PAYMENT_LINK_LIST);
+        $paymentLinks->list();
+        self::assertSame('https://api.raya.cash/v1/payment_links', $this->api->last()->url);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /** Las tres listas aceptan status, limit y cursor, y nada más. */
+    public function testProductAndLinkListsRejectWhatCannotWork(): void
+    {
+        $client = $this->api->client();
+        // Lo que haría alguien sin PHPStan: los casos de abajo.
+        $lists = [
+            'products->list' => static fn(array $filters): mixed => $client->products->list(
+                $filters, // @phpstan-ignore argument.type
+            ),
+            'paymentLinks->list' => static fn(array $filters): mixed => $client->paymentLinks->list(
+                $filters, // @phpstan-ignore argument.type
+            ),
+            'paymentLinks->listPayments' => static fn(array $filters): mixed => $client
+                ->paymentLinks->listPayments(
+                    Fixtures::PAYMENT_LINK_ID,
+                    $filters, // @phpstan-ignore argument.type
+                ),
+        ];
+        foreach ($lists as $method => $list) {
+            foreach (['title' => 'Remera', 'created_gte' => '2026-12-01'] as $name => $value) {
+                self::assertThrows(
+                    \TypeError::class,
+                    static fn() => $list([$name => $value]),
+                    "{$method} no acepta \"{$name}\": los parámetros son status, limit y cursor.",
+                );
+            }
+            $invalid = [
+                [['status' => true], 'status no puede ser un bool.'],
+                [['status' => ['active', 'inactive']], 'status no acepta un array.'],
+                [['limit' => 1.5], 'limit no acepta un float.'],
+            ];
+            foreach ($invalid as [$filters, $message]) {
+                $error = self::assertThrows(\TypeError::class, static fn() => $list($filters));
+                self::assertSame($message, $error->getMessage());
+            }
+        }
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * POST /v1/payment_links/:id: solo lo que vino, en el orden de la API, con una Idempotency-Key
+     * por llamada.
+     */
+    public function testPaymentLinkUpdate(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $this->api->add(200, [...Fixtures::PAYMENT_LINK, 'title' => 'Remera negra lisa']);
+        $link = $paymentLinks->update(
+            Fixtures::PAYMENT_LINK_ID,
+            ['title' => 'Remera negra lisa'],
+        );
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame('Remera negra lisa', $link->title);
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', 'https://api.raya.cash/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID],
+            [$request->method, $request->url],
+        );
+        self::assertSame('{"title":"Remera negra lisa"}', $request->body);
+        self::assertSame('application/json', $request->header('content-type'));
+        self::assertMatchesRegularExpression(
+            self::UUID_V4,
+            $request->header('idempotency-key') ?? '',
+        );
+
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $paymentLinks->update(
+            Fixtures::PAYMENT_LINK_ID,
+            [
+                'status' => 'active',
+                'after_payment' => [
+                    'url' => 'https://tienda.example.com/gracias',
+                    'type' => 'redirect',
+                ],
+                'collect' => ['phone' => true],
+                'max_payments' => 50,
+                'max_quantity' => 2,
+                'title' => 'Remera negra',
+            ],
+            ['idempotency_key' => 'cambio-1'],
+        );
+        self::assertSame(
+            '{"title":"Remera negra","max_quantity":2,"max_payments":50,"collect":{"phone":true},'
+                . '"after_payment":{"type":"redirect",'
+                . '"url":"https://tienda.example.com/gracias"},"status":"active"}',
+            $this->api->last()->body,
+        );
+        self::assertSame('cambio-1', $this->api->last()->header('idempotency-key'));
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /** max_payments en '' viaja: saca el tope de pagos. Un null no viaja: queda como está. */
+    public function testPaymentLinkUpdateClearsMaxPaymentsWithAnEmptyString(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $link = $paymentLinks->update(Fixtures::PAYMENT_LINK_ID, ['max_payments' => '']);
+        self::assertSame('{"max_payments":""}', $this->api->last()->body);
+        self::assertNull($link->max_payments);
+
+        // Todo en null (o nada): el body es {} y no cambia nada.
+        $nothing = [
+            'title' => null,
+            'max_quantity' => null,
+            'max_payments' => null,
+            'collect' => null,
+            'after_payment' => null,
+            'status' => null,
+        ];
+        foreach ([$nothing, []] as $params) {
+            $this->api->add(200, Fixtures::PAYMENT_LINK);
+            $paymentLinks->update(Fixtures::PAYMENT_LINK_ID, $params);
+            self::assertSame('{}', $this->api->last()->body);
+            self::assertSame('application/json', $this->api->last()->header('content-type'));
+        }
+        self::assertCount(3, $this->api->requests);
+    }
+
+    /**
+     * Los ítems, la promoción, recurring y open_amount no se cambian (para eso, un link nuevo):
+     * fallan antes de mandar nada, como cualquier parámetro que no es de la API.
+     */
+    public function testPaymentLinkUpdateRejectsWhatCannotWork(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $fixed = [
+            'items' => [['product' => Fixtures::PRODUCT_ID]],
+            'promotion' => ['buy' => 2, 'pay' => 1],
+            'recurring' => true,
+            'open_amount' => true,
+        ];
+        foreach ($fixed as $name => $value) {
+            $error = self::assertThrows(
+                \TypeError::class,
+                static fn() => $paymentLinks->update(Fixtures::PAYMENT_LINK_ID, [$name => $value]),
+            );
+            self::assertSame(
+                "paymentLinks->update no acepta \"{$name}\": los parámetros son title, "
+                    . 'max_quantity, max_payments, collect, after_payment y status.',
+                $error->getMessage(),
+            );
+        }
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $paymentLinks->update(Fixtures::PAYMENT_LINK_ID, ['Remera negra']),
+            'paymentLinks->update recibe un array con los nombres de los parámetros, como '
+                . "['max_payments' => 100], no una lista.",
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $paymentLinks->update(
+                Fixtures::PAYMENT_LINK_ID,
+                // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+                ['collect' => 'email'],
+            ),
+            "collect tiene que ser un array, como ['email' => true], no string.",
+        );
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $paymentLinks->update(
+                Fixtures::PAYMENT_LINK_ID,
+                ['title' => 'Remera', 'idempotency_key' => 'k'],
+            ),
+            'paymentLinks->update no acepta idempotency_key entre los parámetros: va en las '
+                . 'opciones',
+        );
+        self::assertSame([], $this->api->requests);
+    }
+
+    /**
+     * DELETE /v1/payment_links/:id: el único DELETE. Sin body y, como un GET, sin
+     * Idempotency-Key. Vuelve 200 con el link inactive.
+     */
+    public function testPaymentLinkDelete(): void
+    {
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $link = $this->api->client()->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID);
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame(Fixtures::PAYMENT_LINK_INACTIVE, $link->toArray());
+        self::assertSame(
+            [PaymentLink::STATUS_INACTIVE, '2026-12-24T12:00:00Z'],
+            [$link->status, $link->deactivated_at],
+        );
+        $request = $this->api->last();
+        self::assertSame(
+            ['DELETE', 'https://api.raya.cash/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID],
+            [$request->method, $request->url],
+        );
+        self::assertNull($request->body);
+        self::assertSame(
+            ['Authorization', 'Accept', 'User-Agent'],
+            array_keys($request->headers()),
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $request->header('authorization'));
+        $response = $link->getLastResponse();
+        self::assertNotNull($response);
+        self::assertSame([200, null], [$response->httpStatus, $response->idempotencyKey]);
+    }
+
+    /** Eliminar uno inactive lo devuelve igual, y se vuelve a activar con la misma URL. */
+    public function testPaymentLinkDeleteTwiceAndActivateAgain(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $first = $paymentLinks->delete(Fixtures::PAYMENT_LINK_ID);
+        $second = $paymentLinks->delete(Fixtures::PAYMENT_LINK_ID);
+        self::assertSame($first->toArray(), $second->toArray());
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $link = $paymentLinks->update(
+            Fixtures::PAYMENT_LINK_ID,
+            ['status' => PaymentLink::STATUS_ACTIVE],
+        );
+        self::assertSame('{"status":"active"}', $this->api->last()->body);
+        self::assertSame(
+            [PaymentLink::STATUS_ACTIVE, null, $first->checkout_url],
+            [$link->status, $link->deactivated_at, $link->checkout_url],
+        );
+        self::assertSame(
+            ['DELETE', 'DELETE', 'POST'],
+            array_map(static fn($request): string => $request->method, $this->api->requests),
+        );
+    }
+
+    /**
+     * delete recibe el id y las opciones: una idempotency_key es el mismo error que en un GET, y
+     * un motivo o un filtro no existen.
+     */
+    public function testPaymentLinkDeleteTakesOnlyTheId(): void
+    {
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $error = self::assertThrows(
+            \ValueError::class,
+            static fn() => $paymentLinks->delete(
+                Fixtures::PAYMENT_LINK_ID,
+                ['idempotency_key' => 'k'],
+            ),
+        );
+        self::assertSame('La Idempotency-Key solo va en los POST.', $error->getMessage());
+        // Un null, como en cualquier opción, es no pasarla.
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $paymentLinks->delete(Fixtures::PAYMENT_LINK_ID, ['idempotency_key' => null]);
+        self::assertNull($this->api->last()->header('idempotency-key'));
+        self::assertThrows(
+            \TypeError::class,
+            static fn() => $paymentLinks->delete(
+                Fixtures::PAYMENT_LINK_ID,
+                ['reason' => 'cierre'],
+            ),
+            'options no acepta "reason"',
+        );
+        self::assertCount(1, $this->api->requests);
+    }
+
+    /**
+     * GET /v1/payment_links/:id/payments: cada uno es el Payment de siempre, con el link, el ítem
+     * y las unidades en metadata.
+     */
+    public function testPaymentLinkListPayments(): void
+    {
+        $this->api->add(200, Fixtures::LINK_PAYMENT_LIST);
+        $paymentLinks = $this->api->client()->paymentLinks;
+        $page = $paymentLinks->listPayments(
+            Fixtures::PAYMENT_LINK_ID,
+            ['cursor' => 'c1', 'limit' => 10, 'status' => 'succeeded'],
+        );
+        self::assertSame(ListObject::class, $page::class);
+        $classes = [];
+        foreach ($page as $payment) {
+            $classes[] = $payment::class;
+        }
+        self::assertSame([Payment::class, Payment::class], $classes);
+        self::assertSame(Fixtures::LINK_PAYMENT_SUCCEEDED, $page->data[1]->toArray());
+        self::assertSame(
+            [
+                'payment_link' => Fixtures::PAYMENT_LINK_ID,
+                'item' => Fixtures::PAYMENT_LINK_ITEM_ID,
+                'quantity' => 1,
+            ],
+            $page->data[1]->metadata,
+        );
+        $request = $this->api->last();
+        $url = 'https://api.raya.cash/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID . '/payments';
+        self::assertSame(
+            ['GET', "{$url}?status=succeeded&limit=10&cursor=c1"],
+            [$request->method, $request->url],
+        );
+        self::assertNull($request->body);
+        self::assertNull($request->header('idempotency-key'));
+        // Sin filtros, la URL pelada.
+        $this->api->add(200, Fixtures::LINK_PAYMENT_LIST);
+        $paymentLinks->listPayments(Fixtures::PAYMENT_LINK_ID);
+        self::assertSame($url, $this->api->last()->url);
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /** Un pago de un link se reembolsa como cualquiera, con el cliente del que vino. */
+    public function testAPaymentOfALinkIsRefundedWithTheSameClient(): void
+    {
+        $this->api->add(200, Fixtures::LINK_PAYMENT_LIST);
+        $client = $this->api->client(Fixtures::OTHER_KEY);
+        $payment = $client->paymentLinks->listPayments(Fixtures::PAYMENT_LINK_ID)->data[1];
+        $this->api->add(200, Fixtures::PAYMENT_REFUNDED);
+        $refunded = $payment->refund(['idempotency_key' => 'r-1']);
+        self::assertSame(Payment::STATUS_REFUNDED, $refunded->status);
+        $request = $this->api->last();
+        self::assertSame(
+            ['POST', '/v1/payments/' . Fixtures::PAYMENT_ID . '/refund'],
+            [$request->method, $request->path],
+        );
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $request->header('authorization'));
+    }
+
+    /**
+     * Cada método que lleva un id: el de un producto o el de un link.
+     *
+     * @return iterable<string, array{\Closure(RayaClient, string): mixed, string, string, string}>
+     */
+    public static function productAndLinkIds(): iterable
+    {
+        yield 'products->retrieve' => [
+            static fn(RayaClient $client, string $id): mixed => $client->products->retrieve($id),
+            'productId',
+            'PRODUCT_NOT_FOUND',
+            '/v1/products/',
+        ];
+        yield 'products->update' => [
+            static fn(RayaClient $client, string $id): mixed => $client->products->update(
+                $id,
+                ['name' => 'Remera'],
+            ),
+            'productId',
+            'PRODUCT_NOT_FOUND',
+            '/v1/products/',
+        ];
+        yield 'paymentLinks->retrieve' => [
+            static fn(RayaClient $client, string $id): mixed => $client->paymentLinks->retrieve(
+                $id,
+            ),
+            'paymentLinkId',
+            'PAYMENT_LINK_NOT_FOUND',
+            '/v1/payment_links/',
+        ];
+        yield 'paymentLinks->update' => [
+            static fn(RayaClient $client, string $id): mixed => $client->paymentLinks->update(
+                $id,
+                ['title' => 'Remera'],
+            ),
+            'paymentLinkId',
+            'PAYMENT_LINK_NOT_FOUND',
+            '/v1/payment_links/',
+        ];
+        yield 'paymentLinks->delete' => [
+            static fn(RayaClient $client, string $id): mixed => $client->paymentLinks->delete($id),
+            'paymentLinkId',
+            'PAYMENT_LINK_NOT_FOUND',
+            '/v1/payment_links/',
+        ];
+        yield 'paymentLinks->listPayments' => [
+            static fn(RayaClient $client, string $id): mixed => $client->paymentLinks
+                ->listPayments($id),
+            'paymentLinkId',
+            'PAYMENT_LINK_NOT_FOUND',
+            '/v1/payment_links/',
+        ];
+    }
+
+    /**
+     * Los ids, como en el resto: nunca vacíos ni "." o ".." (un DELETE iría a la lista). Ajeno,
+     * inexistente o mal formado: el mismo 404, sin data, con el id codificado en la ruta.
+     *
+     * @param \Closure(RayaClient, string): mixed $call
+     */
+    #[DataProvider('productAndLinkIds')]
+    public function testProductAndLinkIdsAreEncodedAndNeverEmpty(
+        \Closure $call,
+        string $name,
+        string $code,
+        string $path,
+    ): void {
+        $client = $this->api->client();
+        $invalid = [
+            '' => "{$name} no puede estar vacío.",
+            '   ' => "{$name} no puede estar vacío.",
+            '.' => "{$name} no puede ser \".\" ni \"..\".",
+            '..' => "{$name} no puede ser \".\" ni \"..\".",
+        ];
+        foreach ($invalid as $id => $message) {
+            $error = self::assertThrows(\ValueError::class, static fn() => $call($client, $id));
+            self::assertSame($message, $error->getMessage());
+        }
+        self::assertSame([], $this->api->requests);
+
+        $message = $code === 'PRODUCT_NOT_FOUND'
+            ? 'No encontramos ese producto.'
+            : 'No encontramos ese link de pago.';
+        $this->api->addError(404, $code, $message);
+        $error = self::assertThrows(
+            NotFoundException::class,
+            static fn() => $call($client, '../balance'),
+            $message,
+            $code,
+        );
+        self::assertSame(NotFoundException::class, $error::class);
+        self::assertSame([null, null], [$error->getData(), $error->getParam()]);
+        self::assertStringStartsWith("{$path}..%2Fbalance", $this->api->last()->path);
+        self::assertCount(1, $this->api->requests);
+    }
+
+    /** El id es un string: ni un número ni el objeto entero (con strict_types, un TypeError). */
+    public function testProductAndLinkIdsAreStrings(): void
+    {
+        $client = $this->api->client();
+        $link = PaymentLink::constructFrom(Fixtures::PAYMENT_LINK);
+        $calls = [
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn(mixed $id): mixed => $client->products->retrieve($id),
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn(mixed $id): mixed => $client->products->update($id, []),
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn(mixed $id): mixed => $client->paymentLinks->retrieve($id),
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn(mixed $id): mixed => $client->paymentLinks->update($id, []),
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn(mixed $id): mixed => $client->paymentLinks->delete($id),
+            // @phpstan-ignore argument.type (lo que haría alguien sin PHPStan)
+            static fn(mixed $id): mixed => $client->paymentLinks->listPayments($id),
+        ];
+        foreach ($calls as $call) {
+            foreach ([1042, null, $link] as $id) {
+                self::assertThrows(
+                    \TypeError::class,
+                    static fn() => $call($id),
+                    'must be of type string, ' . get_debug_type($id) . ' given',
+                );
+            }
+        }
+        self::assertSame([], $this->api->requests);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function productLimits(): iterable
+    {
+        yield 'products' => [
+            'products',
+            'Llegaste al máximo de productos (los archivados también cuentan). Podés crear el link '
+                . 'con un ítem suelto: name y unit_price.',
+        ];
+        yield 'product_images' => [
+            'product_images',
+            'Llegaste al máximo de imágenes de productos por hoy. Probá de nuevo mañana.',
+        ];
+    }
+
+    /** Cuál es y cuánto vale, en getData(): no se arregla reintentando. */
+    #[DataProvider('productLimits')]
+    public function testProductLimits(string $limit, string $message): void
+    {
+        $data = ['limit' => $limit, 'max' => 500];
+        $this->api->addError(422, 'LIMIT_EXCEEDED', $message, $data);
+        $products = $this->api->client()->products;
+        $error = self::assertThrows(
+            UnprocessableEntityException::class,
+            static fn() => $products->create(['name' => 'Remera negra', 'unit_price' => 15000]),
+            $message,
+            'LIMIT_EXCEEDED',
+        );
+        self::assertSame($data, $error->getData());
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /** Los GET no llevan Idempotency-Key: pasar una falla antes de mandar nada. */
+    public function testProductAndLinkGetsTakeNoIdempotencyKey(): void
+    {
+        $client = $this->api->client();
+        $key = ['idempotency_key' => 'k'];
+        $calls = [
+            static fn(): mixed => $client->products->retrieve(Fixtures::PRODUCT_ID, $key),
+            static fn(): mixed => $client->products->list([], $key),
+            static fn(): mixed => $client->paymentLinks->retrieve(Fixtures::PAYMENT_LINK_ID, $key),
+            static fn(): mixed => $client->paymentLinks->list([], $key),
+            static fn(): mixed => $client->paymentLinks->listPayments(
+                Fixtures::PAYMENT_LINK_ID,
+                [],
+                $key,
+            ),
+        ];
+        foreach ($calls as $call) {
+            $error = self::assertThrows(\ValueError::class, $call);
+            self::assertSame('La Idempotency-Key solo va en los POST.', $error->getMessage());
+        }
+        self::assertSame([], $this->api->requests);
+    }
+
+    /** Cada POST sin clave propia lleva la suya: un UUID v4 nuevo. */
+    public function testEachProductAndLinkPostGetsItsOwnKey(): void
+    {
+        $client = $this->api->client();
+        $this->api->add(201, Fixtures::PRODUCT);
+        $this->api->add(200, Fixtures::PRODUCT);
+        $this->api->add(201, Fixtures::PAYMENT_LINK);
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $client->products->create(['name' => 'Remera negra', 'unit_price' => 15000]);
+        $client->products->update(Fixtures::PRODUCT_ID, ['name' => 'Remera']);
+        $client->paymentLinks->create(['items' => [['product' => Fixtures::PRODUCT_ID]]]);
+        $client->paymentLinks->update(Fixtures::PAYMENT_LINK_ID, ['title' => 'Remera']);
+        $keys = [];
+        foreach ($this->api->requests as $request) {
+            $key = $request->header('idempotency-key') ?? '';
+            self::assertMatchesRegularExpression(self::UUID_V4, $key);
+            $keys[] = $key;
+        }
+        self::assertCount(4, array_unique($keys));
+    }
+
+    /** Las opciones de siempre, por llamada: la clave de otra cuenta, timeout y reintentos. */
+    public function testPaymentLinkOptionsPerCall(): void
+    {
+        $this->api->addError(503, 'TEMPORARILY_UNAVAILABLE', headers: ['Retry-After' => '5']);
+        $paymentLinks = $this->api->client()->paymentLinks;
+        self::assertThrows(
+            ApiException::class,
+            static fn() => $paymentLinks->delete(Fixtures::PAYMENT_LINK_ID, [
+                'api_key' => Fixtures::OTHER_KEY,
+                'timeout' => 10,
+                'max_network_retries' => 0,
+            ]),
+            errorCode: 'TEMPORARILY_UNAVAILABLE',
+        );
+        $request = $this->api->last();
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $request->header('authorization'));
+        self::assertSame([10.0, 10.0], [$request->timeout, $request->connectTimeout]);
+        self::assertCount(1, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /** Los productos y los links todavía no existen en un sandbox: 403 en los 10 métodos. */
+    public function testProductsAndPaymentLinksAreNotInTheSandbox(): void
+    {
+        $sandbox = $this->api->client(Fixtures::SANDBOX_KEY);
+        $calls = [
+            static fn(): mixed => $sandbox->products->create(
+                ['name' => 'Remera negra', 'unit_price' => 15000],
+            ),
+            static fn(): mixed => $sandbox->products->retrieve(Fixtures::PRODUCT_ID),
+            static fn(): mixed => $sandbox->products->list(),
+            static fn(): mixed => $sandbox->products->update(
+                Fixtures::PRODUCT_ID,
+                ['name' => 'Remera'],
+            ),
+            static fn(): mixed => $sandbox->paymentLinks->create(
+                ['items' => [['product' => Fixtures::PRODUCT_ID]]],
+            ),
+            static fn(): mixed => $sandbox->paymentLinks->retrieve(Fixtures::PAYMENT_LINK_ID),
+            static fn(): mixed => $sandbox->paymentLinks->list(),
+            static fn(): mixed => $sandbox->paymentLinks->update(
+                Fixtures::PAYMENT_LINK_ID,
+                ['title' => 'Remera'],
+            ),
+            static fn(): mixed => $sandbox->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID),
+            static fn(): mixed => $sandbox->paymentLinks->listPayments(Fixtures::PAYMENT_LINK_ID),
+        ];
+        $message = 'Este endpoint todavía no está disponible en un sandbox.';
+        foreach ($calls as $call) {
+            $this->api->addError(403, 'SANDBOX_NOT_SUPPORTED', $message);
+            self::assertThrows(
+                PermissionDeniedException::class,
+                $call,
+                $message,
+                'SANDBOX_NOT_SUPPORTED',
+            );
+            self::assertSame(
+                'Bearer ' . Fixtures::SANDBOX_KEY,
+                $this->api->last()->header('authorization'),
+            );
+        }
+        self::assertCount(10, $this->api->requests);
+        self::assertSame([], $this->sleeps);
+    }
+
     // --- Cuentas dedicadas: un CVU fijo por cliente, con la clave secreta ---------------------
 
     /**
@@ -6619,7 +8267,92 @@ final class EndpointsTest extends TestCase
             'reconciliations->create recibe 2 argumentos (params y options), no 3: las opciones '
                 . "van en el segundo, como ['api_key' => …].",
         ];
-        // Los dos con tres: el id, los parámetros y las opciones.
+        yield 'products->create' => [
+            static fn(RayaClient $client): mixed => $client->products->create(
+                ['name' => 'Remera negra', 'unit_price' => 15000],
+                [],
+                $options,
+            ),
+            'products->create recibe 2 argumentos (params y options), no 3: las opciones van en el '
+                . "segundo, como ['api_key' => …].",
+        ];
+        yield 'products->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->products->retrieve(
+                'prod_x',
+                [],
+                $options,
+            ),
+            'products->retrieve recibe 2 argumentos (productId y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
+        ];
+        yield 'products->list' => [
+            static fn(RayaClient $client): mixed => $client->products->list([], [], $options),
+            'products->list recibe 2 argumentos (params y options), no 3: las opciones van en el '
+                . "segundo, como ['api_key' => …].",
+        ];
+        yield 'paymentLinks->create' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->create(
+                ['items' => [['product' => 'prod_x']]],
+                [],
+                $options,
+            ),
+            'paymentLinks->create recibe 2 argumentos (params y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
+        ];
+        yield 'paymentLinks->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->retrieve(
+                'plink_x',
+                [],
+                $options,
+            ),
+            'paymentLinks->retrieve recibe 2 argumentos (paymentLinkId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'paymentLinks->list' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->list([], [], $options),
+            'paymentLinks->list recibe 2 argumentos (params y options), no 3: las opciones van en '
+                . "el segundo, como ['api_key' => …].",
+        ];
+        yield 'paymentLinks->delete' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->delete(
+                'plink_x',
+                [],
+                $options,
+            ),
+            'paymentLinks->delete recibe 2 argumentos (paymentLinkId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        // Los que tienen tres: el id, los parámetros y las opciones.
+        yield 'products->update' => [
+            static fn(RayaClient $client): mixed => $client->products->update(
+                'prod_x',
+                ['name' => 'Remera negra'],
+                [],
+                $options,
+            ),
+            'products->update recibe 3 argumentos (productId, params y options), no 4: las '
+                . "opciones van en el tercero, como ['api_key' => …].",
+        ];
+        yield 'paymentLinks->update' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->update(
+                'plink_x',
+                ['title' => 'Remera negra'],
+                [],
+                $options,
+            ),
+            'paymentLinks->update recibe 3 argumentos (paymentLinkId, params y options), no 4: las '
+                . "opciones van en el tercero, como ['api_key' => …].",
+        ];
+        yield 'paymentLinks->listPayments' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->listPayments(
+                'plink_x',
+                [],
+                [],
+                $options,
+            ),
+            'paymentLinks->listPayments recibe 3 argumentos (paymentLinkId, params y options), no '
+                . "4: las opciones van en el tercero, como ['api_key' => …].",
+        ];
         yield 'payments->merchants->update' => [
             static fn(RayaClient $client): mixed => $client->payments->merchants->update(
                 'mch_x',
@@ -6894,6 +8627,60 @@ final class EndpointsTest extends TestCase
         yield 'reconciliations->create' => [
             static fn(RayaClient $client): mixed => $client->reconciliations->create(
                 ['coelsa_id' => Fixtures::RECONCILIATION_COELSA_ID],
+                $options,
+            ),
+        ];
+        yield 'products->create' => [
+            static fn(RayaClient $client): mixed => $client->products->create(
+                ['name' => 'Remera negra', 'unit_price' => 15000],
+                $options,
+            ),
+        ];
+        yield 'products->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->products->retrieve('prod_x', $options),
+        ];
+        yield 'products->list' => [
+            static fn(RayaClient $client): mixed => $client->products->list([], $options),
+        ];
+        yield 'products->update' => [
+            static fn(RayaClient $client): mixed => $client->products->update(
+                'prod_x',
+                ['name' => 'Remera negra'],
+                $options,
+            ),
+        ];
+        yield 'paymentLinks->create' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->create(
+                ['items' => [['product' => 'prod_x']]],
+                $options,
+            ),
+        ];
+        yield 'paymentLinks->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->retrieve(
+                'plink_x',
+                $options,
+            ),
+        ];
+        yield 'paymentLinks->list' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->list([], $options),
+        ];
+        yield 'paymentLinks->update' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->update(
+                'plink_x',
+                ['title' => 'Remera negra'],
+                $options,
+            ),
+        ];
+        yield 'paymentLinks->delete' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->delete(
+                'plink_x',
+                $options,
+            ),
+        ];
+        yield 'paymentLinks->listPayments' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->listPayments(
+                'plink_x',
+                [],
                 $options,
             ),
         ];

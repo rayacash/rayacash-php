@@ -5,10 +5,12 @@ declare(strict_types=1);
 // Cuentas dedicadas: crea una cuenta dedicada (un CVU fijo para un cliente que te paga, por un
 // monto fijo o por cualquier monto), la muestra o la cierra.
 //
-// ATENCIÓN: crea un CVU real. «crear» da de alta, en tu cuenta real, una cuenta dedicada con un CVU
-// y un alias nuevos, que nunca se vuelven a usar (tampoco después de cerrarla), y lo que alguien
-// le transfiera se suma a tu saldo. «cerrar» es definitivo: lo que llegue después se devuelve a
-// quien lo transfirió. Todavía no están disponibles en un sandbox: con una clave de prueba,
+// ATENCIÓN: crea un CVU real. «crear» da de alta, en tu cuenta real, una cuenta dedicada con un
+// alias y un CVU solo para esa cuenta, y lo que alguien le transfiera se suma a tu saldo. «cerrar»
+// es definitivo: lo que llegue después se devuelve a quien lo transfirió. El CVU y su alias no se
+// reusan, tampoco después de cerrarla, salvo que tu negocio tenga vencimiento: después de
+// expires_at pueden pasar a otra cuenta tuya (si ya venció, no la cierres por su CVU: cerrarías la
+// que hoy lo tiene). Todavía no están disponibles en un sandbox: con una clave de prueba,
 // responden SANDBOX_NOT_SUPPORTED. Lo que aceptamos y lo que devolvemos te lo avisamos por
 // webhook (dedicated_account.transfer_received y dedicated_account.transfer_returned): ver
 // examples/webhook-php.php.
@@ -46,8 +48,8 @@ if ($command === 'crear' && $first !== null) {
         );
     } catch (PermissionDeniedException $e) {
         // API_NOT_ENABLED: tu cuenta todavía no tiene las cuentas dedicadas habilitadas
-        // (escribinos a soporte@raya.cash). MERCHANT_NOT_CONFIGURED: falta tu negocio en
-        // Configuración › Negocio.
+        // (escribinos a soporte@raya.cash). MERCHANT_NOT_CONFIGURED o BUSINESS_NAME_REQUIRED:
+        // completá tu negocio, con su nombre comercial, en Configuración › Negocio.
         echo "No se creó: {$e->getMessage()} ({$e->getErrorCode()})\n";
         exit(1);
     } catch (InvalidRequestException $e) {

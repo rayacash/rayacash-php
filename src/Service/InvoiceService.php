@@ -26,7 +26,7 @@ class InvoiceService
 {
     private const PATH = '/v1/invoices';
 
-    // El espejo de la API (facturador/api_params.py): en este orden viaja el body…
+    // El espejo de la API: en ese orden viaja el body…
     private const CREATE_PARAMS = ['dni', 'amount', 'metadata'];
     // …y en este, la query.
     private const LIST_PARAMS = ['status', 'created_gte', 'created_lt', 'limit', 'cursor'];

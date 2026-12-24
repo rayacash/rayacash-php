@@ -29,6 +29,8 @@ use RayaCash\IdentityVerification;
 use RayaCash\Invoice;
 use RayaCash\Merchant;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspCustomer;
 use RayaCash\RayaClient;
 use RayaCash\Reconciliation;
@@ -286,6 +288,121 @@ function expectErrors(RayaClient $client, Payment $payment, ?string $header, str
     // Los campos se documentan de solo lectura (@property-read).
     // error: assign.propertyReadOnly: Property RayaCash\Merchant::$descriptor is not writable
     $merchant->descriptor = 'OTRO';
+
+    // Los productos: name y unit_price son obligatorios…
+    // error: argument.type: Parameter #1 $params
+    $client->products->create(['name' => 'Remera negra']);
+    // error: argument.type: Parameter #1 $params
+    $client->products->create(['unit_price' => 15000]);
+
+    // …y unit_price es un monto, no un bool.
+    // error: argument.type: Parameter #1 $params
+    $client->products->create(['name' => 'Remera negra', 'unit_price' => true]);
+
+    // inactive es de los links: un producto se archiva, con status en archived…
+    // error: argument.type: Parameter #2 $params
+    $client->products->update('prod_x', ['status' => 'inactive']);
+    // error: argument.type: Parameter #1 $params
+    $client->products->list(['status' => 'inactive']);
+
+    // …y no se elimina.
+    // error: method.notFound: Call to an undefined method RayaCash\Service\ProductService::delete()
+    $client->products->delete('prod_x');
+
+    // update necesita los parámetros (aunque sean []).
+    // error: arguments.count: ProductService::update() invoked with 1 parameter
+    $client->products->update('prod_x');
+
+    // Por id, con el estilo global, es Product::updateById(): update() es del producto que ya
+    // tenés.
+    // error: method.staticCall: Static call to instance method RayaCash\Product::update()
+    // error: argument.type: Parameter #1 $params
+    Product::update('prod_x', ['name' => 'x']);
+
+    // Los links de pago: product es el id (prod_…), no el Product entero…
+    $product = Product::retrieve('prod_x');
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => [['product' => $product]]]);
+
+    // …un ítem lleva product, o name y unit_price…
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => [[]]]);
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => [['name' => 'Pedido 1042']]]);
+
+    // …nunca las dos cosas: el nombre y el precio son los del producto…
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => [['product' => 'prod_x', 'name' => 'Remera']]]);
+
+    // …unit_price es un monto, no un bool…
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => [['name' => 'x', 'unit_price' => true]]]);
+
+    // …e items es una lista de ítems, no un solo ítem.
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => ['product' => 'prod_x']]);
+
+    // Una promoción lleva buy y pay…
+    $items = [['product' => 'prod_x']];
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => $items, 'promotion' => ['buy' => 3]]);
+
+    // …collect lleva bools…
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => $items, 'collect' => ['email' => 'sí']]);
+
+    // …y after_payment, su type: con redirect, url es obligatoria, y con message no va.
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => $items, 'after_payment' => ['message' => 'x']]);
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => $items, 'after_payment' => ['type' => 'redirect']]);
+    $afterPayment = ['type' => 'message', 'url' => 'https://tienda.example.com/gracias'];
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => $items, 'after_payment' => $afterPayment]);
+
+    // max_payments en '' le saca el tope a un link que ya existe: al crear, no lo mandes…
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->create(['items' => $items, 'max_payments' => '']);
+
+    // …y al cambiarlo es un int o '', no otro texto.
+    // error: argument.type: Parameter #2 $params
+    $client->paymentLinks->update('plink_x', ['max_payments' => '100']);
+
+    // archived es de los productos: un link queda inactive.
+    // error: argument.type: Parameter #2 $params
+    $client->paymentLinks->update('plink_x', ['status' => 'archived']);
+    // error: argument.type: Parameter #1 $params
+    $client->paymentLinks->list(['status' => 'archived']);
+
+    // update necesita los parámetros (aunque sean []).
+    // error: arguments.count: PaymentLinkService::update() invoked with 1 parameter
+    $client->paymentLinks->update('plink_x');
+
+    // El id va siempre, y es un string, no el PaymentLink entero.
+    $paymentLink = PaymentLink::retrieve('plink_x');
+    // error: arguments.count: PaymentLinkService::delete() invoked with 0 parameters
+    $client->paymentLinks->delete();
+    // error: argument.type: Parameter #1 $paymentLinkId
+    $client->paymentLinks->delete($paymentLink);
+
+    // Los estados de los pagos de un link son los de un pago: active es de los links.
+    // error: argument.type: Parameter #2 $params
+    $client->paymentLinks->listPayments('plink_x', ['status' => 'active']);
+
+    // Por id, con el estilo global, son PaymentLink::deleteById() y listPaymentsById(): delete() y
+    // listPayments() son del link que ya tenés.
+    // error: method.staticCall: Static call to instance method RayaCash\PaymentLink::delete()
+    // error: argument.type: Parameter #1 $options
+    PaymentLink::delete('plink_x');
+    // error: method.staticCall: RayaCash\PaymentLink::listPayments()
+    // error: argument.type: Parameter #1 $params
+    PaymentLink::listPayments('plink_x');
+
+    // Los campos se documentan de solo lectura (@property-read).
+    // error: assign.propertyReadOnly: Property RayaCash\Product::$status is not writable
+    $product->status = 'archived';
+    // error: assign.propertyReadOnly: Property RayaCash\PaymentLink::$status is not writable
+    $paymentLink->status = 'inactive';
 
     // Las cuentas dedicadas: amount es un monto, no un bool…
     // error: argument.type: Parameter #1 $params

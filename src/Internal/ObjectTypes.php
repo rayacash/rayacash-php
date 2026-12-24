@@ -17,6 +17,8 @@ use RayaCash\ListObject;
 use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
@@ -51,6 +53,8 @@ final class ObjectTypes
         'merchant' => Merchant::class,
         'oauth_token' => OAuthToken::class,
         'payment' => Payment::class,
+        'payment_link' => PaymentLink::class,
+        'product' => Product::class,
         'psp.balance' => PspBalance::class,
         'psp.customer' => PspCustomer::class,
         'psp.customer_balance' => PspCustomerBalance::class,
@@ -75,6 +79,8 @@ final class ObjectTypes
         Merchant::class => 'un merchant',
         OAuthToken::class => 'un access_token',
         Payment::class => 'un pago',
+        PaymentLink::class => 'un link de pago',
+        Product::class => 'un producto',
         PspBalance::class => 'el saldo de Raya PSP',
         PspCustomer::class => 'un cliente de Raya PSP',
         PspCustomerBalance::class => 'el saldo de un cliente',

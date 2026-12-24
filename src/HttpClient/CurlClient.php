@@ -143,17 +143,18 @@ final class CurlClient implements HttpClientInterface
             CURLOPT_VERBOSE => false,
             CURLOPT_HEADERFUNCTION => $collect,
         ];
-        if ($request->method === 'GET') {
-            $options[CURLOPT_HTTPGET] = true;
-        } else {
+        if ($request->method === 'POST') {
             $options[CURLOPT_POST] = true;
-            if ($request->method !== 'POST') {
-                $options[CURLOPT_CUSTOMREQUEST] = $request->method;
-            }
             // Sin body: Content-Length 0 y sin el Content-Type de formulario de libcurl.
             $options[CURLOPT_POSTFIELDS] = $request->body ?? '';
             if ($request->body === null) {
                 $headers[] = 'Content-Type:';
+            }
+        } else {
+            // Un GET y un DELETE nunca llevan body: van sin Content-Length ni Content-Type.
+            $options[CURLOPT_HTTPGET] = true;
+            if ($request->method !== 'GET') {
+                $options[CURLOPT_CUSTOMREQUEST] = $request->method;
             }
         }
         $options[CURLOPT_HTTPHEADER] = $headers;

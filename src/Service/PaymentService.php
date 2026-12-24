@@ -17,7 +17,7 @@ use RayaCash\Payment;
  */
 class PaymentService
 {
-    // El espejo de la API (publicapi/payment_params.py): en este orden viaja el body.
+    // El espejo de la API: en ese orden viaja el body.
     private const CREATE_PARAMS = [
         'amount',
         'description',
@@ -48,7 +48,7 @@ class PaymentService
      * damos de alta un CVU nuevo (el timeout por defecto es de 65 s).
      *
      * Con merchant (el id de uno de tus merchants), el CVU sale a nombre de su descriptor (si en
-     * ese momento no hay uno, a nombre de tu negocio o de Raya Cash) y el pago lo trae en
+     * ese momento no hay uno, a nombre de tu nombre comercial) y el pago lo trae en
      * `$payment->merchant`. Uno que no existe o no es tuyo da NotFoundException con
      * getErrorCode() === 'MERCHANT_NOT_FOUND' (y merchant en getParam()); uno inactive,
      * ConflictException con getErrorCode() === 'MERCHANT_STATUS_CONFLICT'. Antes de mandar nada

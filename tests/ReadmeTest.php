@@ -23,6 +23,8 @@ use RayaCash\ListObject;
 use RayaCash\Merchant;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
@@ -31,9 +33,13 @@ use RayaCash\PspTransfer;
 use RayaCash\RayaClient;
 use RayaCash\RayaObject;
 use RayaCash\Reconciliation;
+use RayaCash\Service\PaymentLinkService;
+use RayaCash\Service\ProductService;
+use RayaCash\Tests\Support\Fixtures;
 use RayaCash\Tests\Support\TestCase;
 use RayaCash\Transfer;
 use RayaCash\User;
+use RayaCash\WebhookSignature;
 
 /**
  * Los ejemplos del README, de examples/ y de scripts/, como test_readme.py en Python y
@@ -74,6 +80,9 @@ final class ReadmeTest extends TestCase
         'invoice' => [Invoice::class],
         'message' => [Invoice\ArcaMessage::class],
         'merchant' => [Merchant::class],
+        'product' => [Product::class],
+        'paymentLink' => [PaymentLink::class],
+        'orderLink' => [PaymentLink::class],
         'dedicatedAccount' => [DedicatedAccount::class],
         'reconciliation' => [Reconciliation::class],
         // El objeto donde ya está una transferencia conciliada ($reconciliation->listed).
@@ -108,6 +117,7 @@ final class ReadmeTest extends TestCase
         'this',
         'request',
         'middleware',
+        'article',
         'order',
         'payout',
         'refund',
@@ -160,6 +170,41 @@ final class ReadmeTest extends TestCase
         'MERCHANT_STATUS_CONFLICT',
         'DESCRIPTOR_REJECTED',
     ];
+
+    /** Los 3 códigos de los links de pago: van en «Errores» y en «Links de pago». */
+    private const PAYMENT_LINK_CODES = [
+        'PRODUCT_NOT_FOUND',
+        'PAYMENT_LINK_NOT_FOUND',
+        'PRODUCT_ARCHIVED',
+    ];
+
+    /** Los topes de los links de pago, en data.limit de LIMIT_EXCEEDED. */
+    private const PAYMENT_LINK_LIMITS = ['payment_links', 'products', 'product_images'];
+
+    /** La tabla de «Links de pago»: cada método, su endpoint y lo que devuelve. */
+    private const PAYMENT_LINK_METHODS = [
+        ['products->create', 'POST /v1/products', '`Product`, `active` (HTTP 201)'],
+        ['products->retrieve', 'GET /v1/products/:id', '`Product`'],
+        ['products->list', 'GET /v1/products', '`ListObject` de `Product`'],
+        ['products->update', 'POST /v1/products/:id', '`Product`'],
+        ['paymentLinks->create', 'POST /v1/payment_links', '`PaymentLink`, `active` (HTTP 201)'],
+        ['paymentLinks->retrieve', 'GET /v1/payment_links/:id', '`PaymentLink`'],
+        ['paymentLinks->list', 'GET /v1/payment_links', '`ListObject` de `PaymentLink`'],
+        ['paymentLinks->update', 'POST /v1/payment_links/:id', '`PaymentLink`'],
+        ['paymentLinks->delete', 'DELETE /v1/payment_links/:id', '`PaymentLink`, `inactive`'],
+        [
+            'paymentLinks->listPayments',
+            'GET /v1/payment_links/:id/payments',
+            '`ListObject` de `Payment`',
+        ],
+    ];
+
+    /** Dónde se ven los datos que pide collect: va una sola vez en «Links de pago». */
+    private const COLLECT_NOTE = 'Los ves en Negocios › Links de pago, en el dashboard: no llegan '
+        . 'por la API ni por los webhooks.';
+
+    private const UUID_V4 = '/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-'
+        . '[0-9a-f]{12}\z/';
 
     /** Los 2 códigos de las cuentas dedicadas: van en «Errores» y en «Cuentas dedicadas». */
     private const DEDICATED_ACCOUNT_CODES = ['DEDICATED_ACCOUNT_NOT_FOUND', 'ALIAS_UNAVAILABLE'];
@@ -494,8 +539,8 @@ final class ReadmeTest extends TestCase
     }
 
     /**
-     * «Merchants», entre «Webhooks» y «Cuentas dedicadas» (antes de «Raya Connect»): el índice,
-     * el link a la referencia, desde qué versión existe, el flujo en orden (crear, cobrar en su
+     * «Merchants», entre «Webhooks» y «Links de pago» (antes de «Raya Connect»): el índice, el
+     * link a la referencia, desde qué versión existe, el flujo en orden (crear, cobrar en su
      * nombre, actualizar, desactivar, reactivar y listar), lo que tarda la verificación del
      * descriptor y lo que no se reintenta,
      * merchant en el pago (que puede faltar), el piloto, los datos personales y ningún precio; los
@@ -508,7 +553,7 @@ final class ReadmeTest extends TestCase
         $readme = self::readme();
         self::assertStringContainsString(
             "- [Webhooks](#webhooks)\n- [Merchants](#merchants)\n"
-                . "- [Cuentas dedicadas](#cuentas-dedicadas)\n",
+                . "- [Links de pago](#links-de-pago)\n",
             $readme,
         );
         self::assertGreaterThan(
@@ -548,7 +593,8 @@ final class ReadmeTest extends TestCase
                 'también con la misma `idempotency_key`, es un intento nuevo.',
                 'echo "No aceptamos ese descriptor. Probá con otro.\n";',
                 "`\$e->getData()['limit'] === 'daily'`",
-                'a nombre de tu negocio o de Raya Cash',
+                'el pago sale con uno a nombre de tu nombre comercial, y lleva igual el '
+                    . '`merchant`.',
                 'leelo con `$payment->merchant ?? null`',
                 "`getErrorCode() === 'API_NOT_ENABLED'`",
                 'queda 30 días en [Developers › Logs]',
@@ -610,8 +656,952 @@ final class ReadmeTest extends TestCase
     }
 
     /**
-     * «Cuentas dedicadas», justo después de «Merchants» (antes de «Conciliación»): el índice, el
-     * link a la referencia, desde qué versión existe, el flujo en orden (crear, el webhook de lo
+     * «Links de pago», entre «Merchants» y «Cuentas dedicadas»: el índice, la presentación y el
+     * ítem de cobrar de «Antes de empezar» (que pide también el nombre comercial); el link a la
+     * referencia y desde qué versión existe; el flujo en orden (crear el producto, crear el link,
+     * compartir su checkout_url, un link por pedido, el webhook con el payment_link de la metadata,
+     * eliminarlo, volver a activarlo, listar sus pagos y cambiar un producto o un link); la tabla,
+     * con todos los métodos de los dos servicios; que te pueden pagar dos veces el mismo link y que
+     * su página es pública; dónde se ven los datos que pide collect, una sola vez; qué borra un ''
+     * y qué no viaja; los estados, los errores, los topes, el sandbox y el estilo global. Sin
+     * precios.
+     */
+    public function testThePaymentLinksSectionTellsTheFlowTheErrorsAndTheSandbox(): void
+    {
+        $readme = self::readme();
+        self::assertStringContainsString(
+            "- [Merchants](#merchants)\n- [Links de pago](#links-de-pago)\n"
+                . "- [Cuentas dedicadas](#cuentas-dedicadas)\n",
+            $readme,
+        );
+        $merchants = strpos($readme, "\n## Merchants\n");
+        $start = strpos($readme, "\n## Links de pago\n");
+        self::assertIsInt($merchants);
+        self::assertIsInt($start);
+        self::assertSame($start, strpos($readme, "\n## ", $merchants + 1));
+        self::assertStringContainsString(
+            '([Links de pago](#links-de-pago))',
+            substr($readme, 0, (int) strpos($readme, "\n## Contenido\n")),
+        );
+        self::assertMatchesRegularExpression(
+            '/^3\. \*\*Para cobrar:\*\* tu negocio configurado en .*, con su nombre comercial '
+                . 'aprobado\. Sin eso, crear un pago o un \[link de pago\]\(#links-de-pago\) da '
+                . '`MERCHANT_NOT_CONFIGURED` o, si solo falta el nombre comercial, '
+                . '`BUSINESS_NAME_REQUIRED`\.$/mu',
+            $readme,
+        );
+        $section = self::section($readme, 'Links de pago');
+        self::assertStringContainsString('https://raya.cash/api/payment-links', $section);
+        self::assertStringContainsString(
+            '`$client->products` y `$client->paymentLinks` existen desde la 1.8.0.',
+            $section,
+        );
+        $position = (int) strpos($section, '```php');
+        foreach (
+            [
+                '$client->products->create(',
+                "['items' => [['product' => \$product->id]]]",
+                'echo $paymentLink->checkout_url',
+                "'name' => 'Pedido 1042'",
+                "'max_quantity' => 1,",
+                "'max_payments' => 1,",
+                '$order->savePaymentLink($orderLink->id)',
+                'Event::TYPE_PAYMENT_SUCCEEDED',
+                "\$object->metadata['payment_link'] ?? null",
+                '$client->paymentLinks->delete($paymentLink->id)',
+                "['status' => PaymentLink::STATUS_ACTIVE]",
+                '$client->paymentLinks->listPayments(',
+                '$page->autoPagingIter()',
+                "['unit_price' => 16500, 'description' => '']",
+                "['max_payments' => '']",
+            ] as $step
+        ) {
+            $found = strpos($section, $step, $position);
+            self::assertNotFalse($found, $step);
+            $position = $found;
+        }
+        foreach (
+            [
+                '[Negocios › Links de pago](https://raya.cash/dashboard/checkout)',
+                'El mismo link sirve para muchas personas y no vence.',
+                'Todo va con tu clave secreta, desde tu servidor.',
+                // La imagen es la de nuestro CDN, cuando la procesamos; si no sirve, no avisamos.
+                'la URL `https://` pública de un JPG o un PNG de hasta 5 MB, que la responda sin '
+                    . 'redirecciones',
+                'hasta que termina, `$product->image_url` es `null`',
+                'Si no la pudimos usar no te avisamos: el producto queda sin imagen (o con la '
+                    . 'anterior).',
+                // Producto o ítem suelto, y el título, que puede ver cualquiera.
+                'queda solo en ese link, sin imagen',
+                'No pongas nada interno: puede verse en la vista previa al compartirlo',
+                'Con varios, quien paga elige uno, con su cantidad',
+                'Que alguien vuelva a tu sitio no confirma que pagó: entregá con '
+                    . '`payment.succeeded`.',
+                // Un link por pedido: sold_out no lo apaga. Las cuotas no cuentan.
+                '`max_payments` en 1 (se agota con el primer pago)',
+                'nadie más puede empezar a pagarlo',
+                'libera su lugar); las cuotas de una suscripción, no.',
+                'El link sigue `active`: si creás uno por pedido, eliminalo cuando el pedido se '
+                    . 'pague o se cancele.',
+                // Pueden llegar dos pagos, y sold_out no quiere decir pagado.
+                '- **Te pueden pagar dos veces el mismo link,** también con `max_payments` en 1: '
+                    . 'por ejemplo, si alguien transfiere, cancela en la página y vuelve a pagar. '
+                    . 'Entregá cada pedido una sola vez: si llega otro `payment.succeeded` del '
+                    . 'mismo link con otro `id` de pago, reembolsá ese pago. Y `sold_out` no '
+                    . 'quiere decir pagado (también está en `true` mientras alguien está '
+                    . 'pagando): esperá `payment.succeeded` o mirá `paid_count`.',
+                '- **La página del link es pública:** cualquiera que tenga la URL ve el nombre, la '
+                    . 'descripción y el precio, y los buscadores la pueden mostrar. No pongas '
+                    . 'datos personales de tu cliente.',
+                'no es un débito automático',
+                // null no viaja y '' borra.
+                '**`update` cambia solo lo que mandás.** Un `null` no viaja, así que no cambia '
+                    . "nada. Un `''` sí, y borra el valor: la `description` o la `image_url` de un "
+                    . 'producto y el `max_payments` de un link, que queda sin tope.',
+                'Los ítems, la promoción, `recurring` y `open_amount` de un link no se cambian: '
+                    . 'creá otro.',
+                '**Un producto cambia en todos sus links,** también en los que ya compartiste',
+                // Se puede pagar, salvo que esté agotado o falte el nombre comercial.
+                '(`PaymentLink::STATUS_ACTIVE`: se puede pagar, salvo que esté `sold_out` o que tu '
+                    . 'negocio se quede sin nombre comercial aprobado)',
+                // Eliminar apaga: no borra nada.
+                '**Eliminar un link no borra nada:** sus pagos quedan, los que ya estaban '
+                    . 'empezados se acreditan igual y lo volvés a activar cuando quieras.',
+                // Los pagos de un link: la metadata, con quantity en número.
+                '`quantity` (cuántas unidades: un `int`, no un string)',
+                'no viene en uno de monto abierto',
+                // Uno que canceló quien iba a pagar puede terminar cobrado.
+                'los que no se pagaron a tiempo o canceló quien iba a pagar (`expired`; si lo '
+                    . 'canceló y su transferencia llega igual antes de `expires_at`, pasa a '
+                    . '`succeeded`)',
+                '`paid_count` y `paid_amount`, sin los reembolsados',
+                // El negocio y los errores.
+                "`getErrorCode() === 'MERCHANT_NOT_CONFIGURED'` (cuál, en "
+                    . "`\$e->getData()['missing']`)",
+                "`getErrorCode() === 'BUSINESS_NAME_REQUIRED'`",
+                'Si llegaste a un máximo (también si volvés a activar un link o le cambiás la '
+                    . 'imagen a un producto), `UnprocessableEntityException` con '
+                    . "`getErrorCode() === 'LIMIT_EXCEEDED'`",
+                "los dos dicen en `\$e->getData()['field']` en qué ítem está ese producto "
+                    . '(`items[0].product`)',
+                'va el `id`, no el `Product` entero',
+                '`delete()` no la lleva: repetirlo deja todo igual, así que el SDK lo reintenta '
+                    . 'como un GET.',
+                "`getErrorCode() === 'SANDBOX_NOT_SUPPORTED'`",
+                '`Product::create([…])`, `retrieve($productId)`, `list([…])` y '
+                    . '`updateById($productId, […])`',
+                '`PaymentLink::create([…])`, `retrieve($paymentLinkId)`, `list([…])`, '
+                    . '`updateById($paymentLinkId, […])`, `deleteById($paymentLinkId)` y '
+                    . '`listPaymentsById($paymentLinkId, […])`',
+                '[`examples/links-de-pago.php`](examples/links-de-pago.php)',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        // Dónde se ven los datos que pide collect: en su línea, una sola vez.
+        preg_match('/^- \*\*Con `collect` .*$/mu', $section, $match);
+        $collect = $match[0] ?? '';
+        self::assertStringEndsWith(self::COLLECT_NOTE, $collect);
+        self::assertSame(1, substr_count($section, 'no llegan por la API ni por los webhooks'));
+        foreach (['email', 'phone', 'address', 'dni', 'dni_each'] as $field) {
+            self::assertStringContainsString("`{$field}`", $collect, $field);
+        }
+        foreach (['ACTIVE', 'ARCHIVED'] as $status) {
+            self::assertStringContainsString("`Product::STATUS_{$status}`", $section, $status);
+        }
+        foreach (['ACTIVE', 'INACTIVE'] as $status) {
+            self::assertStringContainsString("`PaymentLink::STATUS_{$status}`", $section, $status);
+        }
+        foreach (self::PAYMENT_LINK_CODES as $code) {
+            self::assertStringContainsString("`getErrorCode() === '{$code}'`", $section, $code);
+        }
+        foreach (self::PAYMENT_LINK_LIMITS as $limit) {
+            self::assertStringContainsString("`{$limit}` (", $section, $limit);
+        }
+        // La tabla, con todos los métodos públicos de los dos servicios y ninguno más.
+        preg_match_all(
+            '/^\| `\$client->(\w+->\w+)\(.*\)` \| `([^`]+)` \| (.+) \|$/m',
+            $section,
+            $rows,
+            PREG_SET_ORDER,
+        );
+        self::assertSame(
+            self::PAYMENT_LINK_METHODS,
+            array_map(static fn(array $row): array => [$row[1], $row[2], $row[3]], $rows),
+        );
+        $methods = [];
+        $services = [
+            'products' => ProductService::class,
+            'paymentLinks' => PaymentLinkService::class,
+        ];
+        foreach ($services as $name => $class) {
+            foreach (array_diff(get_class_methods($class), ['__construct']) as $method) {
+                $methods[] = "{$name}->{$method}";
+            }
+        }
+        self::assertSame($methods, array_column(self::PAYMENT_LINK_METHODS, 0));
+        // Sin precios.
+        self::assertDoesNotMatchRegularExpression('/\$\s?\d|\bARS\s?\d|\bUSD\s?\d/', $section);
+    }
+
+    /**
+     * Lo demás del README sabe de los links de pago: «Inicio rápido» (las clases), «Estilo global»,
+     * «Monto abierto», «Idempotencia» (las escrituras, y que un DELETE no la lleva), «Reintentos y
+     * timeouts» (los DELETE), «Webhooks» (la metadata de sus pagos), «Raya Connect» (el nombre
+     * comercial de la cuenta conectada), «Sandbox» (todavía no están) y «Configuración avanzada»
+     * (rawRequest y tu cliente HTTP, con DELETE).
+     */
+    public function testTheRestOfTheReadmeKnowsThePaymentLinks(): void
+    {
+        $readme = self::readme();
+        foreach (
+            [
+                'Inicio rápido' => ['en los links de pago, `Product` y `PaymentLink`,'],
+                'Estilo global' => [
+                    'los links de pago: `Product::create()`, `retrieve()`, `list()` y '
+                        . '`updateById()`, `PaymentLink::create()`, `retrieve()`, `list()`, '
+                        . '`updateById()`, `deleteById()` y `listPaymentsById()`, y '
+                        . '`$product->update()`, `$paymentLink->update()`, `delete()` y '
+                        . '`listPayments()` (ver [Links de pago](#links-de-pago))',
+                ],
+                'Monto abierto' => [
+                    "(los que creás en el dashboard o con `'open_amount' => true`: ver "
+                        . '[Links de pago](#links-de-pago))',
+                ],
+                'Idempotencia' => [
+                    'en los productos y los [links de pago](#links-de-pago) (`products->create` y '
+                        . '`update`, `paymentLinks->create` y `update`)',
+                    '- `paymentLinks->delete` ([Links de pago](#links-de-pago)) tampoco la lleva: '
+                        . 'es un DELETE, y eliminar dos veces es lo mismo que una.',
+                ],
+                'Reintentos y timeouts' => [
+                    'El SDK reintenta solo lo que es seguro reintentar: los GET y los DELETE, que '
+                        . 'podés repetir sin riesgo, y los POST, siempre con la misma '
+                        . '`Idempotency-Key`:',
+                ],
+                'Paginación' => ['`paymentLinks->listPayments()`'],
+                'Webhooks' => [
+                    '- El `Payment` de un [link de pago](#links-de-pago) dice en `metadata` qué se '
+                        . 'pagó: `payment_link` (el `id` del link), `item` (el del ítem; no viene '
+                        . 'en uno de monto abierto) y `quantity` (cuántas unidades: un `int`, no '
+                        . "un string). Leelo con `\$object->metadata['payment_link'] ?? null`",
+                    'Los links no tienen eventos propios.',
+                ],
+                'Raya Connect' => [
+                    'Lo que sí necesita es su nombre comercial aprobado, el titular del CVU que ve '
+                        . 'quien paga: sin él, crear un pago a su nombre da '
+                        . '`PermissionDeniedException` con `getErrorCode() === '
+                        . "'CONNECTED_ACCOUNT_NAME_REQUIRED'`",
+                ],
+                'Configuración avanzada' => [
+                    "`\$client->rawRequest('delete', '/v1/…')`",
+                    'El `body` y la `idempotency_key` van solo en un POST.',
+                    'el método de cada request (`GET`, `POST` o `DELETE`) viene en '
+                        . '`$request->method`',
+                ],
+            ] as $title => $texts
+        ) {
+            $section = self::section($readme, $title);
+            foreach ($texts as $text) {
+                self::assertStringContainsString($text, $section, "{$title}: {$text}");
+            }
+        }
+        // En el sandbox, solo entre lo que todavía no está.
+        $sandbox = self::section($readme, 'Sandbox');
+        $notYet = '/^- \*\*Lo que todavía no está disponible en el sandbox:\*\*.*$/mu';
+        preg_match($notYet, $sandbox, $line);
+        self::assertStringContainsString(
+            'los [links de pago](#links-de-pago) (`products` y `paymentLinks`)',
+            $line[0] ?? '',
+        );
+        self::assertSame(1, substr_count($sandbox, 'links de pago'));
+    }
+
+    /**
+     * Los 5 códigos de la 1.8.0 en la tabla de «Errores»: cada uno en la fila de su excepción, al
+     * final y en el orden del catálogo (en el 404, antes del NOT_FOUND genérico), y qué hacer con
+     * cada uno. LIMIT_EXCEEDED dice también los topes de los links de pago.
+     */
+    public function testTheErrorsTableHasTheCodesOfThePaymentLinks(): void
+    {
+        [$codes, $advice] = self::errorRow('NotFoundException');
+        self::assertSame(
+            ['PRODUCT_NOT_FOUND', 'PAYMENT_LINK_NOT_FOUND', 'NOT_FOUND'],
+            array_slice($codes, -3),
+        );
+        self::assertStringContainsString(
+            '`PRODUCT_NOT_FOUND` trae en `$e->getParam()` el ítem del producto que no encontramos '
+                . '(`items[0].product`)',
+            $advice,
+        );
+        [$codes, $advice] = self::errorRow('PermissionDeniedException');
+        self::assertSame(
+            ['BUSINESS_NAME_REQUIRED', 'CONNECTED_ACCOUNT_NAME_REQUIRED'],
+            array_slice($codes, -2),
+        );
+        self::assertStringContainsString(
+            '`BUSINESS_NAME_REQUIRED`: tu negocio todavía no tiene un nombre comercial aprobado',
+            $advice,
+        );
+        self::assertStringContainsString(
+            '`CONNECTED_ACCOUNT_NAME_REQUIRED`: lo mismo, pero de la cuenta conectada',
+            $advice,
+        );
+        [$codes, $advice] = self::errorRow('ConflictException');
+        self::assertSame('PRODUCT_ARCHIVED', $codes[array_key_last($codes)] ?? null);
+        self::assertStringContainsString(
+            "(en qué ítem, en `\$e->getData()['field']`): volvé a activarlo o usá otro",
+            $advice,
+        );
+        [$codes, $advice] = self::errorRow('UnprocessableEntityException');
+        self::assertContains('LIMIT_EXCEEDED', $codes);
+        self::assertStringContainsString(
+            "(cuál, en `\$e->getData()['limit']`: `payment_links`, `products` o "
+                . "`product_images`; cuánto es, en `\$e->getData()['max']`)",
+            $advice,
+        );
+    }
+
+    /**
+     * Los tres bloques de «Links de pago» corren, en orden y como un solo programa, contra el
+     * servidor falso: mandan lo que dicen y escriben lo que prometen sus comentarios.
+     */
+    public function testThePaymentLinksExamplesOfTheReadmeRun(): void
+    {
+        $section = self::section(self::readme(), 'Links de pago');
+        preg_match_all('/^```php\n(.*?)^```$/ms', $section, $blocks);
+        self::assertCount(3, $blocks[1]);
+        $code = implode("\n", $blocks[1]);
+        // Los use, juntos y una sola vez: PHP no deja importar dos veces la misma clase.
+        preg_match_all('/^use .+;$/m', $code, $uses);
+        $productKey = '0e6f3a52-9b1c-4d27-8f05-3c7a1e94b6d8';
+        $linkKey = 'a1f0c4d8-2b7e-4c35-9d61-58e2f7b0c913';
+        $orderKey = '91fb4214-f098-4f78-83db-b3e819ae000e';
+        $program = strtr(<<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            USES
+
+            // Lo que el README deja de tu lado.
+            $article = (object) [
+                'product_idempotency_key' => PRODUCT_KEY,
+                'link_idempotency_key' => LINK_KEY,
+            ];
+            $order = new class {
+                public string $link_idempotency_key = ORDER_KEY;
+
+                public function savePaymentLink(string $id): void
+                {
+                    echo "guardar {$id}\n";
+                }
+            };
+            $event = Event::constructFrom(json_decode(EVENT, true));
+            function fulfillPaymentLink(
+                string $paymentLinkId,
+                string $paymentId,
+                int|float|null $amount,
+            ): void {
+                echo "entregar {$paymentLinkId} {$paymentId} {$amount}\n";
+            }
+
+            BLOCKS
+            PHP, [
+            'USES' => implode("\n", array_unique($uses[0])),
+            'PRODUCT_KEY' => var_export($productKey, true),
+            'LINK_KEY' => var_export($linkKey, true),
+            'ORDER_KEY' => var_export($orderKey, true),
+            'EVENT' => var_export(
+                json_encode(Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED, JSON_THROW_ON_ERROR),
+                true,
+            ),
+            'BLOCKS' => (string) preg_replace('/^use .+;\n/m', '', $code),
+        ]);
+        [$status, $output, $requests] = self::runOffline([], [
+            [201, Fixtures::PRODUCT],
+            [201, Fixtures::PAYMENT_LINK],
+            [201, Fixtures::PAYMENT_LINK_ORDER],
+            [200, Fixtures::PAYMENT_LINK_INACTIVE],
+            [200, Fixtures::PAYMENT_LINK],
+            [200, Fixtures::linkPaymentPage(['11111111-1111-4111-8111-111111111111'], null)],
+            [200, [...Fixtures::PRODUCT, 'unit_price' => 16500, 'description' => null]],
+            [200, Fixtures::PRODUCT_ARCHIVED],
+            [200, [...Fixtures::PAYMENT_LINK, 'max_payments' => 100]],
+            [200, Fixtures::PAYMENT_LINK],
+        ], $program);
+        self::assertSame(0, $status, $output);
+        self::assertSame(
+            [
+                Fixtures::PRODUCT_ID,
+                Fixtures::PAYMENT_LINK_CHECKOUT_URL,
+                'guardar ' . Fixtures::PAYMENT_LINK_ORDER['id'],
+                Fixtures::PAYMENT_LINK_ORDER['checkout_url'],
+                'entregar ' . Fixtures::PAYMENT_LINK_ID . ' '
+                    . Fixtures::LINK_PAYMENT_SUCCEEDED['id'] . ' 15000',
+                'inactive',
+                'active ' . Fixtures::PAYMENT_LINK_CHECKOUT_URL,
+                '11111111-1111-4111-8111-111111111111 15000 1',
+            ],
+            explode("\n", rtrim($output)),
+        );
+        $product = '/v1/products/' . Fixtures::PRODUCT_ID;
+        $link = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        self::assertSame(
+            [
+                ['POST', '/v1/products', [
+                    'name' => 'Remera negra',
+                    'unit_price' => 15000,
+                    'description' => 'Algodón peinado, talle único.',
+                    'image_url' => 'https://tienda.example.com/remera-negra.jpg',
+                ]],
+                ['POST', '/v1/payment_links', ['items' => [['product' => Fixtures::PRODUCT_ID]]]],
+                ['POST', '/v1/payment_links', [
+                    'items' => [[
+                        'name' => 'Pedido 1042',
+                        'unit_price' => 48500.5,
+                        'description' => '3 remeras y envío',
+                    ]],
+                    'max_quantity' => 1,
+                    'max_payments' => 1,
+                    'collect' => ['email' => true, 'phone' => true, 'address' => true],
+                    'after_payment' => [
+                        'type' => 'redirect',
+                        'url' => 'https://tienda.example.com/pedidos/1042',
+                    ],
+                ]],
+                ['DELETE', $link, null],
+                ['POST', $link, ['status' => 'active']],
+                ['GET', "{$link}/payments?status=succeeded&limit=100", null],
+                ['POST', $product, ['unit_price' => 16500, 'description' => '']],
+                ['POST', $product, ['status' => 'archived']],
+                ['POST', $link, ['max_payments' => 100]],
+                ['POST', $link, ['max_payments' => '']],
+            ],
+            array_map(static fn(array $request): array => array_slice($request, 0, 3), $requests),
+        );
+        // Tus claves, en los tres que crean; en los otros POST, la que genera el SDK.
+        $keys = array_column($requests, 3);
+        self::assertSame([$productKey, $linkKey, $orderKey], array_slice($keys, 0, 3));
+        self::assertKeysOnlyInPosts($requests);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     list<string>,
+     *     list<array{int, mixed}>,
+     *     list<string>,
+     *     list<array{string, string, mixed}>,
+     * }>
+     */
+    public static function paymentLinksExampleCommands(): iterable
+    {
+        $link = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        $order = Fixtures::PAYMENT_LINK_ORDER;
+        yield 'producto' => [
+            ['producto', 'Remera negra', '15000.50'],
+            [[201, Fixtures::PRODUCT]],
+            [
+                'Producto ' . Fixtures::PRODUCT_ID . ': Remera negra, 15000 pesos',
+                'Creá su link: php examples/links-de-pago.php link ' . Fixtures::PRODUCT_ID,
+            ],
+            [['POST', '/v1/products', ['name' => 'Remera negra', 'unit_price' => 15000.5]]],
+        ];
+        yield 'link' => [
+            ['link', Fixtures::PRODUCT_ID],
+            [[201, Fixtures::PAYMENT_LINK]],
+            [
+                'Link ' . Fixtures::PAYMENT_LINK_ID . ': Remera negra',
+                'Compartilo: ' . Fixtures::PAYMENT_LINK_CHECKOUT_URL,
+            ],
+            [['POST', '/v1/payment_links', ['items' => [['product' => Fixtures::PRODUCT_ID]]]]],
+        ];
+        yield 'pedido' => [
+            ['pedido', '1042', '48500.50'],
+            [[201, $order]],
+            [
+                "Link {$order['id']}: Pedido 1042",
+                "Compartilo (se agota con el primer pago): {$order['checkout_url']}",
+            ],
+            [
+                ['POST', '/v1/payment_links', [
+                    'items' => [['name' => 'Pedido 1042', 'unit_price' => 48500.5]],
+                    'max_quantity' => 1,
+                    'max_payments' => 1,
+                    'collect' => ['email' => true, 'phone' => true],
+                ]],
+            ],
+        ];
+        // Listar los links y los pagos de uno recorre todas las páginas.
+        $next = Fixtures::NEXT_CURSOR;
+        yield 'listar' => [
+            ['listar'],
+            [
+                [200, [
+                    'object' => 'list',
+                    'data' => [$order],
+                    'has_more' => true,
+                    'next_cursor' => $next,
+                ]],
+                [200, [
+                    'object' => 'list',
+                    'data' => [Fixtures::PAYMENT_LINK_SUBSCRIPTION],
+                    'has_more' => false,
+                    'next_cursor' => null,
+                ]],
+            ],
+            [
+                "{$order['id']} Pedido 1042: 0 pagos, 0 pesos",
+                Fixtures::PAYMENT_LINK_SUBSCRIPTION['id'] . ' Club de vinos y 1 más: 12 pagos, '
+                    . '372000 pesos',
+            ],
+            [
+                ['GET', '/v1/payment_links?status=active&limit=100', null],
+                ['GET', "/v1/payment_links?status=active&limit=100&cursor={$next}", null],
+            ],
+        ];
+        yield 'pagos' => [
+            ['pagos', Fixtures::PAYMENT_LINK_ID],
+            [
+                [200, [
+                    'object' => 'list',
+                    'data' => [Fixtures::LINK_PAYMENT_SUCCEEDED],
+                    'has_more' => true,
+                    'next_cursor' => $next,
+                ]],
+                [200, [
+                    'object' => 'list',
+                    'data' => [Fixtures::LINK_PAYMENT_OPEN_AMOUNT],
+                    'has_more' => false,
+                    'next_cursor' => null,
+                ]],
+            ],
+            [
+                Fixtures::LINK_PAYMENT_SUCCEEDED['id'] . ': 15000 pesos (1 × '
+                    . Fixtures::PAYMENT_LINK_ITEM_ID . ')',
+                Fixtures::LINK_PAYMENT_OPEN_AMOUNT['id'] . ': '
+                    . Fixtures::LINK_PAYMENT_OPEN_AMOUNT['amount_received']
+                    . ' pesos (1 × monto abierto)',
+            ],
+            [
+                ['GET', "{$link}/payments?status=succeeded&limit=100", null],
+                ['GET', "{$link}/payments?status=succeeded&limit=100&cursor={$next}", null],
+            ],
+        ];
+        yield 'eliminar' => [
+            ['eliminar', Fixtures::PAYMENT_LINK_ID],
+            [[200, Fixtures::PAYMENT_LINK_INACTIVE]],
+            ['Link ' . Fixtures::PAYMENT_LINK_ID . ': inactive'],
+            [['DELETE', $link, null]],
+        ];
+        yield 'activar' => [
+            ['activar', Fixtures::PAYMENT_LINK_ID],
+            [[200, Fixtures::PAYMENT_LINK]],
+            [
+                'Link ' . Fixtures::PAYMENT_LINK_ID . ': active, en '
+                    . Fixtures::PAYMENT_LINK_CHECKOUT_URL,
+            ],
+            [['POST', $link, ['status' => 'active']]],
+        ];
+    }
+
+    /**
+     * examples/links-de-pago.php corre de verdad, contra el servidor falso: cada comando manda lo
+     * suyo y muestra el resultado.
+     *
+     * @param list<string> $arguments
+     * @param list<array{int, mixed}> $replies
+     * @param list<string> $lines
+     * @param list<array{string, string, mixed}> $sent
+     */
+    #[DataProvider('paymentLinksExampleCommands')]
+    public function testThePaymentLinksExampleRuns(
+        array $arguments,
+        array $replies,
+        array $lines,
+        array $sent,
+    ): void {
+        $script = dirname(__DIR__) . '/examples/links-de-pago.php';
+        [$status, $output, $requests] = self::runOffline([$script, ...$arguments], $replies);
+        self::assertSame([0, implode("\n", $lines) . "\n"], [$status, $output]);
+        self::assertSame(
+            $sent,
+            array_map(static fn(array $request): array => array_slice($request, 0, 3), $requests),
+        );
+        self::assertKeysOnlyInPosts($requests);
+    }
+
+    /**
+     * @return iterable<string, array{
+     *     list<string>,
+     *     int,
+     *     string,
+     *     string,
+     *     array<string, mixed>|null,
+     *     string,
+     * }>
+     */
+    public static function paymentLinksExampleErrors(): iterable
+    {
+        $archived = 'Ese producto está archivado. Volvé a activarlo o usá otro.';
+        $products = 'Llegaste al máximo de productos (los archivados también cuentan). Podés crear '
+            . 'el link con un ítem suelto: name y unit_price.';
+        $links = 'Llegaste al máximo de links de pago activos. Eliminá los que ya no uses.';
+        $name = "Debes configurar tu nombre comercial en 'https://raya.cash/dashboard/settings/"
+            . "business' para usar este endpoint";
+        yield 'producto, PARAMETER_INVALID' => [
+            ['producto', 'Remera negra', '15000.555'],
+            400,
+            'PARAMETER_INVALID',
+            'El precio no vale.',
+            ['field' => 'unit_price'],
+            'No se pudo: El precio no vale. (unit_price)',
+        ];
+        yield 'producto, LIMIT_EXCEEDED' => [
+            ['producto', 'Remera negra', '15000'],
+            422,
+            'LIMIT_EXCEEDED',
+            $products,
+            ['limit' => 'products', 'max' => 500],
+            "No se pudo: {$products} (LIMIT_EXCEEDED)",
+        ];
+        yield 'link, PRODUCT_NOT_FOUND' => [
+            ['link', Fixtures::PRODUCT_ID],
+            404,
+            'PRODUCT_NOT_FOUND',
+            'No encontramos ese producto.',
+            ['field' => 'items[0].product'],
+            'No lo encontramos: No encontramos ese producto. (PRODUCT_NOT_FOUND)',
+        ];
+        yield 'link, PRODUCT_ARCHIVED' => [
+            ['link', Fixtures::PRODUCT_ID],
+            409,
+            'PRODUCT_ARCHIVED',
+            $archived,
+            ['field' => 'items[0].product'],
+            "No se pudo: {$archived} (PRODUCT_ARCHIVED)",
+        ];
+        yield 'pedido, BUSINESS_NAME_REQUIRED' => [
+            ['pedido', '1042', '48500.50'],
+            403,
+            'BUSINESS_NAME_REQUIRED',
+            $name,
+            ['missing' => ['business_name']],
+            "No se pudo: {$name} (BUSINESS_NAME_REQUIRED)",
+        ];
+        yield 'activar, LIMIT_EXCEEDED' => [
+            ['activar', Fixtures::PAYMENT_LINK_ID],
+            422,
+            'LIMIT_EXCEEDED',
+            $links,
+            ['limit' => 'payment_links', 'max' => 10000],
+            "No se pudo: {$links} (LIMIT_EXCEEDED)",
+        ];
+        foreach (['pagos', 'eliminar', 'activar'] as $command) {
+            yield "{$command}, PAYMENT_LINK_NOT_FOUND" => [
+                [$command, Fixtures::PAYMENT_LINK_ID],
+                404,
+                'PAYMENT_LINK_NOT_FOUND',
+                'No encontramos ese link de pago.',
+                null,
+                'No lo encontramos: No encontramos ese link de pago. (PAYMENT_LINK_NOT_FOUND)',
+            ];
+        }
+        yield 'listar, SANDBOX_NOT_SUPPORTED' => [
+            ['listar'],
+            403,
+            'SANDBOX_NOT_SUPPORTED',
+            'Este endpoint todavía no está disponible en un sandbox.',
+            null,
+            'No se pudo: Este endpoint todavía no está disponible en un sandbox. '
+                . '(SANDBOX_NOT_SUPPORTED)',
+        ];
+    }
+
+    /**
+     * Un error de la API en el ejemplo es una línea que dice qué pasó, sin una traza ni reintentos,
+     * y termina con 1.
+     *
+     * @param list<string> $arguments
+     * @param array<string, mixed>|null $data
+     */
+    #[DataProvider('paymentLinksExampleErrors')]
+    public function testThePaymentLinksExampleExplainsEachError(
+        array $arguments,
+        int $httpStatus,
+        string $code,
+        string $message,
+        ?array $data,
+        string $line,
+    ): void {
+        $script = dirname(__DIR__) . '/examples/links-de-pago.php';
+        $error = ['error' => ['code' => $code, 'message' => $message, 'data' => $data]];
+        [$status, $output, $requests] = self::runOffline(
+            [$script, ...$arguments],
+            [[$httpStatus, $error]],
+        );
+        self::assertSame([1, "{$line}\n"], [$status, $output]);
+        self::assertCount(1, $requests);
+    }
+
+    /**
+     * Sin un comando que conozca, o si le falta algo, el ejemplo dice cómo se usa y no llama a la
+     * API. Su encabezado avisa que crea links reales y que no está en el sandbox.
+     */
+    public function testThePaymentLinksExampleTellsHowToUseIt(): void
+    {
+        $script = dirname(__DIR__) . '/examples/links-de-pago.php';
+        $commands = [
+            'producto <nombre> <precio>',
+            'link <prod_…>',
+            'pedido <número> <total>',
+            'listar',
+            'pagos <plink_…>',
+            'eliminar <plink_…>',
+            'activar <plink_…>',
+        ];
+        $usage = 'Uso: php examples/links-de-pago.php ' . implode(' | ', $commands) . "\n";
+        $wrong = [[], ['borrar'], ['producto', 'Remera'], ['link'], ['pedido', '1'], ['pagos']];
+        foreach ($wrong as $arguments) {
+            self::assertSame([1, $usage, []], self::runOffline([$script, ...$arguments], []));
+        }
+        $source = (string) file_get_contents($script);
+        foreach ($commands as $command) {
+            $line = "//   php examples/links-de-pago.php {$command}\n";
+            self::assertStringContainsString($line, $source);
+        }
+        self::assertStringContainsString('// ATENCIÓN: crea links reales.', $source);
+        self::assertStringContainsString('SANDBOX_NOT_SUPPORTED', $source);
+    }
+
+    /**
+     * Los textos de los links de pago nunca nombran lo de adentro: quién emite los CVUs, cómo los
+     * guardamos, un interruptor, cuántas requests se pueden hacer ni cuántos links, productos o
+     * imágenes se pueden tener (eso lo dice data.max). La pantalla del dashboard se llama como en
+     * el menú: Negocios › Links de pago.
+     */
+    public function testThePaymentLinksTextsNeverNameWhatIsInside(): void
+    {
+        $inside = [
+            'pool',
+            'interruptor',
+            'piloto',
+            'philidor',
+            'coinag',
+            'coelsa',
+            '30718257073',
+            'banco',
+            'enabled',
+        ];
+        $rates = '~\d+\s*(?:por|/)\s*(?:minuto|hora|día|min\b)~u';
+        $limits = '/\b(?:10[.,]?000|1[.,]?000|500 productos)\b/u';
+        foreach (self::paymentLinkTexts() as $name => $text) {
+            $flat = self::flat($text);
+            self::assertMatchesRegularExpression('/payment_?link|products?\b/i', $flat, $name);
+            foreach ($inside as $word) {
+                self::assertStringNotContainsStringIgnoringCase($word, $flat, "{$name}: {$word}");
+            }
+            self::assertStringNotContainsString('Checkout ›', $flat, $name);
+            self::assertDoesNotMatchRegularExpression($rates, $flat, $name);
+            self::assertDoesNotMatchRegularExpression($limits, $flat, $name);
+        }
+        // Los patrones encuentran lo que buscan.
+        self::assertMatchesRegularExpression($rates, 'hasta 60 por minuto');
+        self::assertMatchesRegularExpression($limits, 'hasta 10.000 links activos');
+    }
+
+    /**
+     * Ningún texto de los links de pago promete que uno se paga una sola vez: una transferencia que
+     * ya estaba en camino se acredita aunque la hayan cancelado en la página. Y los docblocks
+     * avisan lo mismo que el README: que la página es pública, cuándo no se puede pagar un link
+     * active y que el máximo también llega al actualizar.
+     */
+    public function testThePaymentLinksDocblocksWarnLikeTheReadme(): void
+    {
+        $texts = array_map(self::flat(...), self::paymentLinkTexts());
+        $promises = '/se paga una sola vez|un solo pago|nadie más lo puede pagar|'
+            . 'los que se pueden pagar/iu';
+        foreach ($texts as $name => $text) {
+            self::assertDoesNotMatchRegularExpression($promises, $text, $name);
+        }
+        foreach (
+            [
+                'src/PaymentLink.php' => [
+                    'active: se puede pagar, salvo que esté sold_out o que tu negocio se quede sin '
+                        . 'nombre comercial aprobado.',
+                    'true si llegó a max_payments: nadie más puede empezar a pagarlo.',
+                ],
+                'src/Service/PaymentLinkService.php' => [
+                    'se agota con el primer pago.',
+                    'La página del link es pública: cualquiera que tenga la URL ve el nombre, la '
+                        . 'descripción y el precio, y los buscadores la pueden mostrar. No pongas '
+                        . 'datos personales de tu cliente en el name ni en la description de un '
+                        . 'ítem.',
+                    '(como al crearlo, necesita tu negocio configurado, con su nombre comercial '
+                        . 'aprobado, y no haber llegado al máximo de links activos, con los mismos '
+                        . 'errores)',
+                ],
+                'src/Service/ProductService.php' => [
+                    'Si mandás un image_url y llegaste al máximo de imágenes por día, da '
+                        . "UnprocessableEntityException con getErrorCode() === 'LIMIT_EXCEEDED' y "
+                        . 'no cambia nada.',
+                ],
+            ] as $file => $warnings
+        ) {
+            foreach ($warnings as $warning) {
+                self::assertStringContainsString($warning, $texts[$file] ?? '', $file);
+            }
+        }
+    }
+
+    /**
+     * Los ejemplos de webhooks distinguen el pago de un link (dicen cuál, por su metadata: no trae
+     * external_reference) del de un pedido tuyo. El de PHP plano corre de verdad, con los dos
+     * eventos firmados; los de Laravel y Symfony dicen lo mismo.
+     */
+    public function testTheWebhookExamplesTellThePaymentsOfALink(): void
+    {
+        $root = dirname(__DIR__);
+        // Como está escrito, salvo que el body entra por STDIN: sin un servidor no hay php://input.
+        $plain = strtr((string) file_get_contents("{$root}/examples/webhook-php.php"), [
+            '<?php' => '',
+            'dirname(__DIR__)' => var_export($root, true),
+            'php://input' => 'php://stdin',
+        ]);
+        $order = Fixtures::PAYMENT_SUCCEEDED['external_reference'];
+        foreach (
+            [
+                'Pagaron el link ' . Fixtures::PAYMENT_LINK_ID . ': entregá su pedido.'
+                    => Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED,
+                "Pagaron el pedido {$order}: entregalo." => Fixtures::EVENT_PAYMENT_SUCCEEDED,
+            ] as $message => $event
+        ) {
+            $body = json_encode($event, JSON_THROW_ON_ERROR);
+            $secret = Fixtures::WEBHOOK_SECRET;
+            $result = self::php(['-r', $plain], $body, [
+                'REQUEST_METHOD' => 'POST',
+                'HTTP_RAYA_SIGNATURE' => WebhookSignature::generateHeader($body, $secret),
+                'RAYA_WEBHOOK_SECRET' => $secret,
+            ]);
+            self::assertSame([0, "{$message}\n"], $result);
+        }
+        foreach (['laravel', 'symfony'] as $framework) {
+            $source = (string) file_get_contents("{$root}/examples/webhook-{$framework}.php");
+            foreach (
+                [
+                    "\$linkId = \$payment->metadata['payment_link'] ?? null;",
+                    '"Pagaron el link {$linkId}: entregá su pedido."',
+                    '"Pagaron el pedido {$payment->external_reference}: entregalo."',
+                ] as $text
+            ) {
+                self::assertStringContainsString($text, $source, $framework);
+            }
+        }
+    }
+
+    /**
+     * La sección de la 1.8.0 en el CHANGELOG, justo antes de la de la 1.7.0: los dos servicios con
+     * sus parámetros en el orden de la API, uno por pedido, eliminar y volver a activar, listar los
+     * pagos, dónde se ven los datos de collect, '' y null, lo que falla antes de mandar nada, las
+     * clases con sus claves, el estilo global, DELETE, los 5 códigos (el catálogo pasa de 70 a 75),
+     * expires_at de las cuentas dedicadas, el README y el ejemplo, y sin cambios incompatibles.
+     */
+    public function testTheChangelogTellsThePaymentLinks(): void
+    {
+        $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
+        preg_match_all('/^## (\S+)$/m', $changelog, $versions);
+        $at = array_search('1.8.0', $versions[1], true);
+        self::assertIsInt($at);
+        self::assertSame(['1.8.0', '1.7.0'], array_slice($versions[1], $at, 2));
+        $section = self::changelogSection('1.8.0');
+        self::assertStringStartsWith("## 1.8.0\n\nLinks de pago: ", $section);
+        $params = static fn(string ...$names): string => implode(
+            ', ',
+            array_map(static fn(string $name): string => "'{$name}' => …", $names),
+        );
+        $filters = $params('status', 'limit', 'cursor');
+        foreach (
+            [
+                'Como `rayacash` 1.8.0 para Python y Node.js.',
+                'todavía no está disponible en el sandbox.',
+                '- `$client->products` (`/v1/products`)',
+                '`create([' . $params('name', 'unit_price', 'description', 'image_url') . '])`, '
+                    . "`retrieve(\$productId)`, `list([{$filters}])` y `update(\$productId, […])`, "
+                    . 'que acepta también `status`.',
+                'Un producto no se elimina: se archiva, con `status` en `archived`.',
+                '- `$client->paymentLinks` (`/v1/payment_links`): `create([' . $params(
+                    'items',
+                    'title',
+                    'open_amount',
+                    'promotion',
+                    'recurring',
+                    'max_quantity',
+                    'max_payments',
+                    'collect',
+                    'after_payment',
+                ) . "])`, `retrieve(\$paymentLinkId)`, `list([{$filters}])`, "
+                    . '`update($paymentLinkId, [' . $params(
+                        'title',
+                        'max_quantity',
+                        'max_payments',
+                        'collect',
+                        'after_payment',
+                        'status',
+                    ) . '])`, `delete($paymentLinkId)` y '
+                    . "`listPayments(\$paymentLinkId, [{$filters}])`.",
+                'Para un link por pedido: un ítem suelto con el total, `max_quantity` en 1 y '
+                    . '`max_payments` en 1.',
+                '- `delete` es `DELETE /v1/payment_links/:id` y devuelve el link `inactive`',
+                "`update(\$paymentLinkId, ['status' => 'active'])` lo vuelve a activar, con la "
+                    . 'misma `checkout_url`.',
+                '- `listPayments` devuelve los `Payment` de siempre',
+                'Los datos que pide `collect` los ves en Negocios › Links de pago: no llegan por '
+                    . 'la API ni por los webhooks.',
+                "un `null` no viaja (tampoco adentro de un ítem o de un objeto) y un `''` sí. Al "
+                    . "actualizar, `''` borra `description` e `image_url` de un producto y deja un "
+                    . 'link sin tope en `max_payments`.',
+                '`Product` (`product`, ' . count(Fixtures::PRODUCT) . ' claves)',
+                '`PaymentLink` (`payment_link`, ' . count(Fixtures::PAYMENT_LINK) . ' claves)',
+                '`PaymentLink\Item`',
+                '`PaymentLink\Promotion`',
+                '`PaymentLink\Collect`',
+                '`PaymentLink\AfterPayment`',
+                '`Service\ProductService` y `Service\PaymentLinkService`',
+                '- Estilo global: `Product::create()`, `retrieve()`, `list()` y `updateById()`; '
+                    . '`PaymentLink::create()`, `retrieve()`, `list()`, `updateById()`, '
+                    . '`deleteById()` y `listPaymentsById()`',
+                // DELETE.
+                "`\$client->rawRequest('delete', '/v1/…')`",
+                '(«Un DELETE no lleva body.»)',
+                '«La API solo acepta GET, POST y DELETE.»',
+                '- Se reintenta igual que un GET, porque repetirlo deja todo igual.',
+                '`HttpClientInterface`',
+                // Los códigos.
+                'Errores: 5 códigos nuevos (el catálogo pasa de 70 a 75)',
+                // La cuenta dedicada.
+                '`DedicatedAccount` documenta `expires_at` (`string|null`, justo después de '
+                    . '`created_at`)',
+                'Son ' . count(Fixtures::DEDICATED_ACCOUNT) . ' claves.',
+                '`closed_by` suma `expired` (`DedicatedAccount::CLOSED_BY_EXPIRED`)',
+                '`examples/links-de-pago.php`',
+                '- Sin cambios incompatibles.',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        $codes = [
+            ...self::PAYMENT_LINK_CODES,
+            'BUSINESS_NAME_REQUIRED',
+            'CONNECTED_ACCOUNT_NAME_REQUIRED',
+        ];
+        foreach ([...$codes, ...self::PAYMENT_LINK_LIMITS] as $code) {
+            self::assertStringContainsString("`{$code}`", $section, $code);
+        }
+    }
+
+    /**
+     * «Cuentas dedicadas», justo después de «Links de pago» (antes de «Conciliación»): el índice,
+     * el link a la referencia, desde qué versión existe, el flujo en orden (crear, el webhook de lo
      * que llega, consultar y cerrar), API_NOT_ENABLED solo entre sus errores (nunca cómo se
      * habilitan ni un «piloto»), lo que tarda y lo que no se reintenta, el monto fijo, que cerrar
      * es definitivo, que no hay listado, ninguna nota de datos personales, ningún precio y una
@@ -623,15 +1613,15 @@ final class ReadmeTest extends TestCase
     {
         $readme = self::readme();
         self::assertStringContainsString(
-            "- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
+            "- [Links de pago](#links-de-pago)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
                 . "- [Conciliación](#conciliación)\n",
             $readme,
         );
-        $merchants = strpos($readme, "\n## Merchants\n");
+        $links = strpos($readme, "\n## Links de pago\n");
         $start = strpos($readme, "\n## Cuentas dedicadas\n");
-        self::assertIsInt($merchants);
+        self::assertIsInt($links);
         self::assertIsInt($start);
-        self::assertSame($start, strpos($readme, "\n## ", $merchants + 1));
+        self::assertSame($start, strpos($readme, "\n## ", $links + 1));
         self::assertSame(
             strpos($readme, "\n## Conciliación\n"),
             strpos($readme, "\n## ", $start + 1),
@@ -662,14 +1652,14 @@ final class ReadmeTest extends TestCase
                 "`getErrorCode() === 'ALIAS_UNAVAILABLE'`",
                 "`\$e->getData()['limit'] === 'daily'`",
                 "`getErrorCode() === 'TEMPORARILY_UNAVAILABLE'`",
-                "`getErrorCode() === 'MERCHANT_NOT_CONFIGURED'`",
+                "`getErrorCode() === 'MERCHANT_NOT_CONFIGURED'` o, si solo falta el nombre "
+                    . "comercial, `getErrorCode() === 'BUSINESS_NAME_REQUIRED'`",
                 'hasta 99999999.99 por transferencia',
                 'No se puede reembolsar por la API.',
                 'Cerrar es definitivo',
                 'No hay un listado de cuentas.',
                 'reenviá los eventos desde [Developers › Webhooks]',
                 "`getErrorCode() === 'DESTINATION_NOT_SUPPORTED'`",
-                '`RAYA CASH`',
                 '`DedicatedAccount::create([…])`, `retrieve($cvu)` y `closeByCvu($cvu)`',
                 '[`examples/cuentas-dedicadas.php`]',
             ] as $text
@@ -736,12 +1726,13 @@ final class ReadmeTest extends TestCase
         preg_match(
             '/^- \*\*En las cuentas dedicadas,\*\* `payer` .*$/mu',
             self::section($readme, 'Seguridad'),
-            $security,
+            $match,
         );
-        self::assertStringContainsString('son datos personales', $security[0] ?? '');
-        self::assertStringContainsString('no los escribas en logs', $security[0] ?? '');
+        $security = $match[0] ?? '';
+        self::assertStringContainsString('son datos personales', $security);
+        self::assertStringContainsString('no los escribas en logs', $security);
         foreach (['`description`', '`external_reference`', '`metadata`', 'sensibles'] as $text) {
-            self::assertStringNotContainsString($text, $security[0] ?? '', $text);
+            self::assertStringNotContainsString($text, $security, $text);
         }
         // Su ítem de «Antes de empezar» es el último: los anteriores tienen sus números fijos.
         preg_match_all(
@@ -767,11 +1758,62 @@ final class ReadmeTest extends TestCase
         // API_NOT_ENABLED va solo en la sección.
         self::assertStringStartsWith(
             ' tu negocio configurado en [Configuración › Negocio]'
-                . '(https://raya.cash/dashboard/settings/business)',
+                . '(https://raya.cash/dashboard/settings/business), con su nombre comercial '
+                . 'aprobado, y, para enterarte',
             $last[3] ?? '',
         );
         self::assertStringNotContainsString('API_NOT_ENABLED', $last[3] ?? '');
         self::assertStringNotContainsStringIgnoringCase('habilit', $last[3] ?? '');
+    }
+
+    /**
+     * De quién es un CVU: no se reusa, tampoco después de cerrar la cuenta, salvo que tu negocio
+     * tenga vencimiento, y el titular es siempre tu nombre comercial. Lo dicen la sección, el
+     * ejemplo y los docblocks, y ninguno dice lo de antes. En el CHANGELOG, las secciones ya
+     * publicadas no cambian.
+     */
+    public function testTheDedicatedAccountsTextsTellWhoseTheCvuIs(): void
+    {
+        $section = self::section(self::readme(), 'Cuentas dedicadas');
+        foreach (
+            [
+                'El CVU y su alias no se reusan, tampoco después de cerrarla, salvo que tu negocio '
+                    . 'tenga vencimiento: después de `expires_at` pueden pasar a otra cuenta tuya. '
+                    . 'Con vencimiento, una cuenta la identifican su `cvu` y su `created_at`; si '
+                    . 'ya venció, no la cierres por su CVU: cerrarías la que hoy lo tiene.',
+                '`holder_name` (el titular que ve quien transfiere: tu nombre comercial cuando '
+                    . 'creaste la cuenta; no cambia después)',
+                '`created_at`, `expires_at` (hasta cuándo el CVU es de esa cuenta, si tu negocio '
+                    . 'tiene vencimiento; `null` si no), `closed_at` y `closed_by`.',
+            ] as $text
+        ) {
+            self::assertStringContainsString($text, $section, $text);
+        }
+        $texts = array_filter(
+            array_map(self::flat(...), self::dedicatedAccountTexts()),
+            static fn(string $where): bool => !str_starts_with($where, 'CHANGELOG.md'),
+            ARRAY_FILTER_USE_KEY,
+        );
+        foreach ($texts as $where => $text) {
+            self::assertDoesNotMatchRegularExpression(
+                '/nunca usó nadie|vuelven? a usar|RAYA CASH/u',
+                $text,
+                $where,
+            );
+        }
+        foreach (
+            [
+                'examples/cuentas-dedicadas.php',
+                'src/DedicatedAccount.php',
+                'src/Service/DedicatedAccountService.php',
+            ] as $file
+        ) {
+            self::assertStringContainsString(
+                'salvo que tu negocio tenga vencimiento: después de expires_at pued',
+                $texts[$file] ?? '',
+                $file,
+            );
+        }
     }
 
     /**
@@ -910,7 +1952,8 @@ final class ReadmeTest extends TestCase
                 'La podés cerrar antes de que se use (queda con `closed_by` en `account`), y '
                     . 'cerrar una ya usada la devuelve como está.',
                 // closed_by con su valor nuevo, y el campo de la cuenta, después de amount.
-                '`single_use`, era de un solo uso y ya la usaron; pueden sumarse valores',
+                '`single_use`, era de un solo uso y ya la usaron; `expired`, venció: seguía '
+                    . '`active` a su `expires_at` y la cerramos; pueden sumarse valores',
                 '`amount` (`null`: cualquier monto), `single_use` (`true` si es de un solo uso), '
                     . '`currency`',
             ] as $text
@@ -1214,22 +2257,27 @@ final class ReadmeTest extends TestCase
         preg_match(
             '/^- \*\*En la conciliación,\*\* .*$/mu',
             self::section($readme, 'Seguridad'),
-            $security,
+            $match,
         );
-        self::assertStringContainsString('`transfer->payer_name`', $security[0] ?? '');
-        self::assertStringContainsString('no los escribas en logs', $security[0] ?? '');
+        $security = $match[0] ?? '';
+        self::assertStringContainsString('`transfer->payer_name`', $security);
+        self::assertStringContainsString('no los escribas en logs', $security);
     }
 
     /**
-     * La sección de la 1.7.0 en el CHANGELOG, la primera: la conciliación, con su endpoint, su
-     * clase y las de adentro, el estilo global, que no lleva Idempotency-Key, que no suma códigos
-     * de error (el catálogo sigue en 70), el README y el ejemplo, y sin cambios incompatibles.
+     * La sección de la 1.7.0 en el CHANGELOG, justo antes de la de la 1.6.2: la conciliación, con
+     * su endpoint, su clase y las de adentro, el estilo global, que no lleva Idempotency-Key, que
+     * no suma códigos de error (el catálogo sigue en 70), el README y el ejemplo, y sin cambios
+     * incompatibles.
      */
     public function testTheChangelogTellsTheReconciliations(): void
     {
         $changelog = (string) file_get_contents(dirname(__DIR__) . '/CHANGELOG.md');
         preg_match_all('/^## (\S+)$/m', $changelog, $versions);
-        self::assertSame(['1.7.0', '1.6.2'], array_slice($versions[1], 0, 2));
+        // Las dos seguidas, donde estén: las versiones nuevas van arriba.
+        $at = array_search('1.7.0', $versions[1], true);
+        self::assertIsInt($at);
+        self::assertSame(['1.7.0', '1.6.2'], array_slice($versions[1], $at, 2));
         $section = self::changelogSection('1.7.0');
         self::assertStringStartsWith("## 1.7.0\n\nConciliación: ", $section);
         foreach (
@@ -1517,6 +2565,21 @@ final class ReadmeTest extends TestCase
         self::assertStringNotContainsStringIgnoringCase($competitor, self::readme());
     }
 
+    /**
+     * Tampoco nombran los archivos de la API por dentro ni dicen que un CVU puede salir a nombre de
+     * Raya Cash: sale con tu nombre comercial.
+     */
+    public function testTheSourcesDoNotNameWhatIsInsideTheApi(): void
+    {
+        foreach (self::sourceFiles(dirname(__DIR__) . '/src') as $file) {
+            self::assertDoesNotMatchRegularExpression(
+                '/\.py\b|publicapi|RAYA CASH|o de Raya Cash/',
+                self::flat((string) file_get_contents($file)),
+                $file,
+            );
+        }
+    }
+
     /** @return iterable<string, array{string}> */
     public static function phpFiles(): iterable
     {
@@ -1779,6 +2842,117 @@ final class ReadmeTest extends TestCase
     }
 
     /**
+     * La fila de una excepción en la tabla de «Errores»: sus códigos, en orden, y qué hacer.
+     *
+     * @return array{list<string>, string}
+     */
+    private static function errorRow(string $class): array
+    {
+        $errors = self::section(self::readme(), 'Errores');
+        $pattern = "/^\\| `{$class}`[^|]*\\| [^|]+ \\| ([^|]+) \\| (.+) \\|$/m";
+        self::assertSame(1, preg_match($pattern, $errors, $row), $class);
+        preg_match_all('/`([A-Z_]+)`/', $row[1] ?? '', $codes);
+        return [$codes[1], $row[2] ?? ''];
+    }
+
+    /**
+     * Los textos de los links de pago, por dónde están: su sección del README, la de la 1.8.0 en el
+     * CHANGELOG, su ejemplo y sus archivos de src/.
+     *
+     * @return array<string, string>
+     */
+    private static function paymentLinkTexts(): array
+    {
+        $root = dirname(__DIR__);
+        $texts = [
+            'README.md › Links de pago' => self::section(self::readme(), 'Links de pago'),
+            'CHANGELOG.md › 1.8.0' => self::changelogSection('1.8.0'),
+        ];
+        foreach (
+            [
+                "{$root}/examples/links-de-pago.php",
+                "{$root}/src/Product.php",
+                "{$root}/src/PaymentLink.php",
+                "{$root}/src/Service/ProductService.php",
+                "{$root}/src/Service/PaymentLinkService.php",
+                ...self::sourceFiles("{$root}/src/PaymentLink"),
+            ] as $file
+        ) {
+            $texts[substr($file, strlen($root) + 1)] = (string) file_get_contents($file);
+        }
+        return $texts;
+    }
+
+    /**
+     * Corre un ejemplo como está escrito, en otro proceso y contra un servidor falso que responde
+     * $replies ([status, JSON], en orden). Devuelve el código de salida, lo que escribió y lo que
+     * mandó: el método, la ruta con su query, el body parseado (null si no llevaba) y la
+     * Idempotency-Key (null si no fue). Ver Support/offline-script.php.
+     *
+     * @param list<string> $arguments El archivo y sus argumentos; vacío si el código va en $code.
+     * @param list<array{int, mixed}> $replies
+     * @return array{int, string, list<array{string, string, mixed, string|null}>}
+     */
+    private static function runOffline(array $arguments, array $replies, string $code = ''): array
+    {
+        $file = tempnam(sys_get_temp_dir(), 'rayacash-offline-');
+        self::assertNotFalse($file);
+        $queue = [];
+        foreach ($replies as [$replyStatus, $json]) {
+            $queue[] = ['status' => $replyStatus, 'json' => $json];
+        }
+        try {
+            $flags = JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION;
+            file_put_contents($file, json_encode($queue, $flags));
+            [$status, $output] = self::php(
+                [
+                    '-d', 'xdebug.mode=off',
+                    '-d', 'auto_prepend_file=' . __DIR__ . '/Support/offline-script.php',
+                    '-d', "rayacash.offline={$file}",
+                    ...$arguments,
+                ],
+                $code,
+            );
+            $written = (string) file_get_contents($file);
+        } finally {
+            unlink($file);
+        }
+        $result = json_decode($written, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($result);
+        $problem = "No terminó, o sobran respuestas: {$output}";
+        self::assertSame(0, $result['pending'] ?? null, $problem);
+        /** @var list<array{method: string, target: string, body: string|null, key: string|null}> */
+        $sent = $result['requests'] ?? [];
+        $requests = [];
+        foreach ($sent as $request) {
+            $body = $request['body'] === null
+                ? null
+                : json_decode($request['body'], true, 512, JSON_THROW_ON_ERROR);
+            $requests[] = [$request['method'], $request['target'], $body, $request['key']];
+        }
+        return [$status, $output, $requests];
+    }
+
+    /**
+     * Cada POST lleva una Idempotency-Key distinta, un UUID v4; un GET y un DELETE, ninguna.
+     *
+     * @param list<array{string, string, mixed, string|null}> $requests
+     */
+    private static function assertKeysOnlyInPosts(array $requests): void
+    {
+        $keys = [];
+        foreach ($requests as [$method, $target, , $key]) {
+            if ($method === 'POST') {
+                self::assertMatchesRegularExpression(self::UUID_V4, $key ?? '', $target);
+                $keys[] = $key;
+            } else {
+                self::assertNull($key, "{$method} {$target}");
+            }
+        }
+        self::assertSame($keys, array_values(array_unique($keys)));
+    }
+
+    /**
      * Los bloques ```php del README: el código, la línea donde empieza y su posición.
      *
      * @return list<array{code: string, line: int, offset: int}>
@@ -1796,6 +2970,12 @@ final class ReadmeTest extends TestCase
             ];
         }
         return $blocks;
+    }
+
+    /** Un texto sin sus cortes de línea, tampoco los de un docblock o de un comentario. */
+    private static function flat(string $text): string
+    {
+        return (string) preg_replace('~\s+(?:(?:\*|//)\s+)?~u', ' ', $text);
     }
 
     /**
