@@ -8,9 +8,13 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use RayaCash\Invoice;
 use RayaCash\ListObject;
 use RayaCash\Merchant;
+use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspCustomer;
 use RayaCash\PspTransfer;
 use RayaCash\RayaCash;
+use RayaCash\RayaClient;
 use RayaCash\Tests\Support\Fixtures;
 use RayaCash\Tests\Support\RecordedRequest;
 use RayaCash\Tests\Support\TestCase;
@@ -22,6 +26,10 @@ use RayaCash\Transfer;
  *
  * Los 4 tests de Python que solo existen para async (async for y mezclar for con async for) no
  * tienen equivalente: PHP es sincrónico.
+ *
+ * Cada test llama a autoPagingIter() antes de su primer foreach o if. Después de uno, Xdebug 3.5
+ * escribe fuera de lugar al anotar las ramas de un generador, y la cobertura puede terminar en un
+ * «Segmentation fault».
  */
 final class PaginationTest extends TestCase
 {
@@ -366,6 +374,185 @@ final class PaginationTest extends TestCase
             $this->queries(),
         );
         self::assertSame(['Bearer ' . Fixtures::TEST_KEY], $this->authorizations());
+    }
+
+    /**
+     * Las tres listas de los links de pago, con el cliente y con el estilo global: su ruta, el
+     * status que filtra, sus páginas de ejemplo, la clase de cada elemento, la clave con la que
+     * salen (con el cliente, la de otra cuenta, que va en las opciones) y cómo se piden.
+     *
+     * @return iterable<string, array{
+     *     string,
+     *     string,
+     *     \Closure(list<string>, string|null): array<string, mixed>,
+     *     class-string<Product|PaymentLink|Payment>,
+     *     string,
+     *     \Closure(RayaClient): ListObject<Product|PaymentLink|Payment>,
+     * }>
+     */
+    public static function linkLists(): iterable
+    {
+        $other = ['api_key' => Fixtures::OTHER_KEY];
+        $products = ['/v1/products', 'archived', Fixtures::productPage(...), Product::class];
+        yield 'products->list' => [
+            ...$products,
+            Fixtures::OTHER_KEY,
+            static fn(RayaClient $client): ListObject => $client->products->list(
+                ['status' => 'archived', 'limit' => 2],
+                $other,
+            ),
+        ];
+        yield 'Product::list' => [
+            ...$products,
+            Fixtures::TEST_KEY,
+            static fn(): ListObject => Product::list(['status' => 'archived', 'limit' => 2]),
+        ];
+        $links = [
+            '/v1/payment_links',
+            'active',
+            Fixtures::paymentLinkPage(...),
+            PaymentLink::class,
+        ];
+        yield 'paymentLinks->list' => [
+            ...$links,
+            Fixtures::OTHER_KEY,
+            static fn(RayaClient $client): ListObject => $client->paymentLinks->list(
+                ['status' => 'active', 'limit' => 2],
+                $other,
+            ),
+        ];
+        yield 'PaymentLink::list' => [
+            ...$links,
+            Fixtures::TEST_KEY,
+            static fn(): ListObject => PaymentLink::list(['status' => 'active', 'limit' => 2]),
+        ];
+        $payments = [
+            '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID . '/payments',
+            'succeeded',
+            Fixtures::linkPaymentPage(...),
+            Payment::class,
+        ];
+        yield 'paymentLinks->listPayments' => [
+            ...$payments,
+            Fixtures::OTHER_KEY,
+            static fn(RayaClient $client): ListObject => $client->paymentLinks->listPayments(
+                Fixtures::PAYMENT_LINK_ID,
+                ['status' => 'succeeded', 'limit' => 2],
+                $other,
+            ),
+        ];
+        yield 'PaymentLink::listPaymentsById' => [
+            ...$payments,
+            Fixtures::TEST_KEY,
+            static fn(): ListObject => PaymentLink::listPaymentsById(
+                Fixtures::PAYMENT_LINK_ID,
+                ['status' => 'succeeded', 'limit' => 2],
+            ),
+        ];
+    }
+
+    /**
+     * Los productos, los links y los pagos de un link: cada lista se recorre por su propia ruta (la
+     * de los pagos lleva el id del link), con los mismos filtros y las mismas opciones.
+     *
+     * @param \Closure(list<string>, string|null): array<string, mixed> $pageOf
+     * @param class-string<Product|PaymentLink|Payment> $class
+     * @param \Closure(RayaClient): ListObject<Product|PaymentLink|Payment> $list
+     */
+    #[DataProvider('linkLists')]
+    public function testLinkListsWalkEveryPage(
+        string $path,
+        string $status,
+        \Closure $pageOf,
+        string $class,
+        string $key,
+        \Closure $list,
+    ): void {
+        RayaCash::setApiKey(Fixtures::TEST_KEY);
+        RayaCash::setHttpClient($this->api);
+        $this->api->add(200, $pageOf(['x1', 'x2'], 'k1'));
+        $this->api->add(200, $pageOf(['x3', 'x4'], 'k2'));
+        $this->api->add(200, $pageOf(['x5'], null));
+        $ids = [];
+        $classes = [];
+        foreach ($list($this->api->client())->autoPagingIter() as $index => $item) {
+            $ids[$index] = $item->id;
+            $classes[] = $item::class;
+        }
+        self::assertSame(['x1', 'x2', 'x3', 'x4', 'x5'], $ids);
+        self::assertSame(array_fill(0, 5, $class), $classes);
+        $filters = ['status' => $status, 'limit' => '2'];
+        self::assertSame(
+            [$filters, [...$filters, 'cursor' => 'k1'], [...$filters, 'cursor' => 'k2']],
+            $this->queries(), // al llegar al final no pide otra página
+        );
+        foreach ($this->api->requests as $request) {
+            self::assertSame(['GET', $path], [$request->method, $request->path]);
+        }
+        // Las opciones de la primera request también viajan en las siguientes.
+        self::assertSame(["Bearer {$key}"], $this->authorizations());
+    }
+
+    /**
+     * Cortar el foreach no pide más. nextPage() trae la página que sigue y, en la última, nada.
+     *
+     * @param \Closure(list<string>, string|null): array<string, mixed> $pageOf
+     * @param class-string<Product|PaymentLink|Payment> $class
+     * @param \Closure(RayaClient): ListObject<Product|PaymentLink|Payment> $list
+     */
+    #[DataProvider('linkLists')]
+    public function testLinkListsGoPageByPage(
+        string $path,
+        string $status,
+        \Closure $pageOf,
+        string $class,
+        string $key,
+        \Closure $list,
+    ): void {
+        RayaCash::setApiKey(Fixtures::TEST_KEY);
+        RayaCash::setHttpClient($this->api);
+        $this->api->add(200, $pageOf(['x1', 'x2'], 'k1'));
+        $page = $list($this->api->client());
+        foreach ($page->autoPagingIter() as $item) {
+            self::assertSame('x1', $item->id);
+            break;
+        }
+        self::assertTrue($page->has_more);
+        self::assertCount(1, $this->api->requests);
+        $this->api->add(200, $pageOf(['x3'], null));
+        $last = $page->nextPage();
+        self::assertCount(1, $last);
+        self::assertSame(['x3', $class], [$last->data[0]->id, $last->data[0]::class]);
+        self::assertSame([], $last->nextPage()->data);
+        $filters = ['status' => $status, 'limit' => '2'];
+        self::assertSame([$filters, [...$filters, 'cursor' => 'k1']], $this->queries());
+        self::assertSame(['GET', $path], [$this->api->last()->method, $this->api->last()->path]);
+        self::assertSame(["Bearer {$key}"], $this->authorizations());
+    }
+
+    /** $paymentLink->listPayments() también pagina, con el cliente del que vino el link. */
+    public function testThePaymentsOfALinkYouHaveWalkEveryPage(): void
+    {
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $link = $this->api->client(Fixtures::OTHER_KEY)->paymentLinks->retrieve(
+            Fixtures::PAYMENT_LINK_ID,
+        );
+        $this->api->add(200, Fixtures::linkPaymentPage(['p1', 'p2'], 'k1'));
+        $this->api->add(200, Fixtures::linkPaymentPage(['p3'], null));
+        $ids = [];
+        foreach ($link->listPayments(['limit' => 2])->autoPagingIter() as $payment) {
+            self::assertSame(Payment::class, $payment::class);
+            self::assertSame($link->id, $payment->metadata['payment_link']);
+            $ids[] = $payment->id;
+        }
+        self::assertSame(['p1', 'p2', 'p3'], $ids);
+        $url = 'https://api.raya.cash/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID . '/payments';
+        self::assertSame(
+            ["{$url}?limit=2", "{$url}?limit=2&cursor=k1"],
+            [$this->api->requests[1]->url, $this->api->requests[2]->url],
+        );
+        self::assertCount(3, $this->api->requests);
+        self::assertSame(['Bearer ' . Fixtures::OTHER_KEY], $this->authorizations());
     }
 
     /**

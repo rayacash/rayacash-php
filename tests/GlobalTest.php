@@ -21,6 +21,8 @@ use RayaCash\Merchant;
 use RayaCash\OAuth;
 use RayaCash\OAuthToken;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspCustomerBalance;
@@ -730,6 +732,389 @@ final class GlobalTest extends TestCase
             }
         }
         self::assertCount(4, $this->api->requests);
+    }
+
+    /**
+     * Los productos con el estilo global y la clave secreta: Product::create(), retrieve() y
+     * list(), y por id updateById() (Product.update(id) en Node y Product.modify(id) en Python:
+     * PHP no deja tener un update() estático y otro de instancia).
+     */
+    public function testProductEndpointsWithTheGlobalStyle(): void
+    {
+        $api = $this->globalApi();
+        $path = '/v1/products/' . Fixtures::PRODUCT_ID;
+        $api->add(201, Fixtures::PRODUCT);
+        $product = Product::create(
+            [
+                'image_url' => 'https://tienda.example.com/remera-negra.jpg',
+                'unit_price' => 15000,
+                'name' => 'Remera negra',
+            ],
+            ['idempotency_key' => 'alta-1'],
+        );
+        self::assertSame(Product::class, $product::class);
+        self::assertSame(
+            '{"name":"Remera negra","unit_price":15000,'
+                . '"image_url":"https://tienda.example.com/remera-negra.jpg"}',
+            $api->last()->body,
+        );
+        self::assertSame(
+            ['POST', '/v1/products', 'alta-1'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+
+        $api->add(200, Fixtures::PRODUCT_WITH_IMAGE);
+        $product = Product::retrieve(Fixtures::PRODUCT_ID);
+        self::assertSame(Fixtures::PRODUCT_IMAGE_URL, $product->image_url);
+        self::assertSame(['GET', $path], [$api->last()->method, $api->last()->path]);
+
+        $api->add(200, Fixtures::PRODUCT_LIST);
+        $page = Product::list(['status' => 'active', 'limit' => 2]);
+        self::assertSame(ListObject::class, $page::class);
+        self::assertSame(Product::class, $page->data[0]::class);
+        self::assertSame(['status' => 'active', 'limit' => '2'], $api->last()->query);
+        self::assertSame('/v1/products', $api->last()->path);
+
+        $api->add(200, Fixtures::PRODUCT_ARCHIVED);
+        $archived = Product::updateById(
+            Fixtures::PRODUCT_ID,
+            ['status' => 'archived', 'description' => '', 'unit_price' => '15000.50'],
+            ['idempotency_key' => 'cambio-1'],
+        );
+        self::assertSame(
+            ['archived', null, 15000.5],
+            [$archived->status, $archived->description, $archived->unit_price],
+        );
+        self::assertSame(
+            '{"unit_price":15000.5,"description":"","status":"archived"}',
+            $api->last()->body,
+        );
+        self::assertSame(
+            ['POST', $path, 'cambio-1'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+
+        // Con la clave de otra cuenta, por llamada.
+        $api->add(200, Fixtures::PRODUCT);
+        Product::retrieve(Fixtures::PRODUCT_ID, ['api_key' => Fixtures::OTHER_KEY]);
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $this->lastAuthorization());
+        self::assertCount(5, $api->requests);
+    }
+
+    /**
+     * Los links de pago con el estilo global: PaymentLink::create(), retrieve() y list(), y por id
+     * updateById(), deleteById() y listPaymentsById(), porque update(), delete() y listPayments()
+     * son los del link que ya tenés.
+     */
+    public function testPaymentLinkEndpointsWithTheGlobalStyle(): void
+    {
+        $api = $this->globalApi();
+        $path = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        $api->add(201, Fixtures::PAYMENT_LINK_ORDER);
+        $link = PaymentLink::create(
+            [
+                'items' => [['name' => 'Pedido 1042', 'unit_price' => '48500.50']],
+                'max_quantity' => 1,
+                'max_payments' => 1,
+                'collect' => ['email' => true],
+                'after_payment' => [
+                    'type' => 'redirect',
+                    'url' => 'https://tienda.example.com/pedidos/1042',
+                ],
+            ],
+            ['idempotency_key' => 'pedido-1042'],
+        );
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame(
+            '{"items":[{"name":"Pedido 1042","unit_price":48500.5}],"max_quantity":1,'
+                . '"max_payments":1,"collect":{"email":true},'
+                . '"after_payment":{"type":"redirect",'
+                . '"url":"https://tienda.example.com/pedidos/1042"}}',
+            $api->last()->body,
+        );
+        self::assertSame(
+            ['POST', '/v1/payment_links', 'pedido-1042'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+
+        $api->add(200, Fixtures::PAYMENT_LINK);
+        self::assertSame(
+            Fixtures::PAYMENT_LINK_CHECKOUT_URL,
+            PaymentLink::retrieve(Fixtures::PAYMENT_LINK_ID)->checkout_url,
+        );
+        self::assertSame(['GET', $path], [$api->last()->method, $api->last()->path]);
+
+        $api->add(200, Fixtures::PAYMENT_LINK_LIST);
+        $page = PaymentLink::list(['status' => 'active', 'limit' => 2]);
+        self::assertSame(ListObject::class, $page::class);
+        self::assertSame(PaymentLink::class, $page->data[0]::class);
+        self::assertSame(['status' => 'active', 'limit' => '2'], $api->last()->query);
+        self::assertSame('/v1/payment_links', $api->last()->path);
+
+        $api->add(200, Fixtures::PAYMENT_LINK);
+        $updated = PaymentLink::updateById(
+            Fixtures::PAYMENT_LINK_ID,
+            ['status' => 'active', 'collect' => ['dni' => true], 'max_payments' => ''],
+            ['idempotency_key' => 'cambio-1'],
+        );
+        self::assertSame(['active', null], [$updated->status, $updated->max_payments]);
+        self::assertSame(
+            '{"max_payments":"","collect":{"dni":true},"status":"active"}',
+            $api->last()->body,
+        );
+        self::assertSame(
+            ['POST', $path, 'cambio-1'],
+            [$api->last()->method, $api->last()->path, $api->last()->header('idempotency-key')],
+        );
+
+        $api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        self::assertSame(
+            'inactive',
+            PaymentLink::deleteById(Fixtures::PAYMENT_LINK_ID)->status,
+        );
+        self::assertSame(['DELETE', $path], [$api->last()->method, $api->last()->path]);
+        self::assertSame(
+            [null, null],
+            [$api->last()->body, $api->last()->header('idempotency-key')],
+        );
+
+        $api->add(200, Fixtures::LINK_PAYMENT_LIST);
+        $payments = PaymentLink::listPaymentsById(
+            Fixtures::PAYMENT_LINK_ID,
+            ['status' => 'succeeded'],
+        );
+        self::assertSame(ListObject::class, $payments::class);
+        self::assertSame(Payment::class, $payments->data[0]::class);
+        self::assertSame(
+            ['GET', $path . '/payments', ['status' => 'succeeded']],
+            [$api->last()->method, $api->last()->path, $api->last()->query],
+        );
+
+        // Con la clave de otra cuenta, por llamada: también al eliminar.
+        $api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        PaymentLink::deleteById(
+            Fixtures::PAYMENT_LINK_ID,
+            ['api_key' => Fixtures::OTHER_KEY],
+        );
+        self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $this->lastAuthorization());
+        self::assertCount(7, $api->requests);
+    }
+
+    /** Sin idempotency_key, un UUID v4 por llamada en los cuatro POST, como con el cliente. */
+    public function testProductsAndLinksWithoutAKeyOfTheirOwn(): void
+    {
+        $api = $this->globalApi();
+        $api->add(201, Fixtures::PRODUCT);
+        Product::create(['name' => 'Remera negra', 'unit_price' => 15000]);
+        $api->add(200, Fixtures::PRODUCT);
+        Product::updateById(Fixtures::PRODUCT_ID, ['unit_price' => 16500]);
+        $api->add(201, Fixtures::PAYMENT_LINK);
+        PaymentLink::create(['items' => [['product' => Fixtures::PRODUCT_ID]]]);
+        $api->add(200, Fixtures::PAYMENT_LINK);
+        PaymentLink::updateById(Fixtures::PAYMENT_LINK_ID, ['title' => 'Remera negra lisa']);
+        $keys = [];
+        foreach ($api->requests as $request) {
+            $key = $request->header('idempotency-key') ?? '';
+            self::assertMatchesRegularExpression(
+                '/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/',
+                $key,
+            );
+            $keys[] = $key;
+        }
+        self::assertCount(4, array_unique($keys));
+    }
+
+    /**
+     * $product->update() devuelve un producto nuevo y usa el cliente del que vino (o el estilo
+     * global).
+     */
+    public function testProductInstanceUpdate(): void
+    {
+        $this->globalApi();
+        $path = '/v1/products/' . Fixtures::PRODUCT_ID;
+        $this->api->add(200, Fixtures::PRODUCT);
+        $product = Product::retrieve(Fixtures::PRODUCT_ID);
+        $this->api->add(200, Fixtures::PRODUCT_ARCHIVED);
+        $archived = $product->update(
+            ['status' => 'archived', 'description' => ''],
+            ['idempotency_key' => 'c-1'],
+        );
+        self::assertSame(Product::class, $archived::class);
+        self::assertSame(['archived', 'active'], [$archived->status, $product->status]);
+        self::assertSame(['POST', $path], [$this->api->last()->method, $this->api->last()->path]);
+        self::assertSame('{"description":"","status":"archived"}', $this->api->last()->body);
+        self::assertSame('c-1', $this->api->last()->header('idempotency-key'));
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+
+        // Con el cliente del que vino, no con el estilo global: también uno de una página.
+        $otherApi = new MockApi();
+        $otherApi->add(200, Fixtures::PRODUCT_LIST);
+        $fromClient = $otherApi->client(Fixtures::OTHER_KEY)->products->list()->data[1];
+        $otherApi->add(200, Fixtures::PRODUCT);
+        $fromClient->update(['status' => 'active']);
+        self::assertSame(
+            'Bearer ' . Fixtures::OTHER_KEY,
+            $otherApi->last()->header('authorization'),
+        );
+        self::assertSame($path, $otherApi->last()->path);
+        self::assertCount(2, $this->api->requests);
+
+        // Por id, con el estilo global, es updateById(): update() es del que ya tenés.
+        $error = self::assertThrows(
+            \Error::class,
+            // @phpstan-ignore method.staticCall (como Product.update(id, params) en Node)
+            static fn() => Product::update(['id' => Fixtures::PRODUCT_ID]),
+            'cannot be called statically',
+        );
+        self::assertSame(\Error::class, $error::class);
+        foreach ([[], ['id' => ''], ['id' => null], ['id' => 1042]] as $values) {
+            self::assertThrows(
+                \ValueError::class,
+                static fn() => Product::constructFrom(['object' => 'product', ...$values])
+                    ->update(['name' => 'Remera']),
+                'Este Product no tiene id: no se puede actualizar.',
+            );
+        }
+        self::assertCount(2, $this->api->requests);
+    }
+
+    /**
+     * $paymentLink->update(), delete() y listPayments() usan el cliente del que vino (o el estilo
+     * global); los dos primeros devuelven un link nuevo.
+     */
+    public function testPaymentLinkInstanceActions(): void
+    {
+        $this->globalApi();
+        $path = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $link = PaymentLink::retrieve(Fixtures::PAYMENT_LINK_ID);
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $inactive = $link->delete();
+        self::assertSame(PaymentLink::class, $inactive::class);
+        self::assertSame(['inactive', 'active'], [$inactive->status, $link->status]);
+        self::assertSame(['DELETE', $path], [$this->api->last()->method, $this->api->last()->path]);
+        self::assertNull($this->api->last()->body);
+        self::assertNull($this->api->last()->header('idempotency-key'));
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        $active = $inactive->update(['status' => 'active'], ['idempotency_key' => 'c-1']);
+        self::assertSame(['active', 'inactive'], [$active->status, $inactive->status]);
+        self::assertSame($link->checkout_url, $active->checkout_url);
+        self::assertSame(['POST', $path], [$this->api->last()->method, $this->api->last()->path]);
+        self::assertSame('{"status":"active"}', $this->api->last()->body);
+        self::assertSame('c-1', $this->api->last()->header('idempotency-key'));
+        $this->api->add(200, Fixtures::LINK_PAYMENT_LIST);
+        $payments = $active->listPayments(['cursor' => 'c1', 'limit' => 10]);
+        self::assertSame(ListObject::class, $payments::class);
+        self::assertSame(Fixtures::PAYMENT_ID, $payments->data[1]->id);
+        self::assertSame($path . '/payments', $this->api->last()->path);
+        self::assertSame(['limit' => '10', 'cursor' => 'c1'], $this->api->last()->query);
+        // Una clave en un DELETE es el mismo error que en un GET, también desde la instancia.
+        self::assertThrows(
+            \ValueError::class,
+            static fn() => $active->delete(['idempotency_key' => 'k']),
+            'La Idempotency-Key solo va en los POST.',
+        );
+        self::assertCount(4, $this->api->requests);
+
+        // Con el cliente del que vino, no con el estilo global: también uno de una página…
+        $otherApi = new MockApi();
+        $otherApi->add(200, Fixtures::PAYMENT_LINK_LIST);
+        $fromClient = $otherApi->client(Fixtures::OTHER_KEY)->paymentLinks->list()->data[1];
+        $otherApi->add(200, Fixtures::PAYMENT_LINK);
+        $fromClient->update(['title' => 'Remera negra']);
+        $otherApi->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $fromClient->delete();
+        self::assertSame(['DELETE', $path], [$otherApi->last()->method, $otherApi->last()->path]);
+        // …y los pagos de un link: el reembolso sale con el mismo cliente.
+        $otherApi->add(200, Fixtures::LINK_PAYMENT_LIST);
+        $payment = $fromClient->listPayments()->data[1];
+        $otherApi->add(200, Fixtures::PAYMENT_REFUNDED);
+        self::assertSame('refunded', $payment->refund()->status);
+        self::assertSame(
+            '/v1/payments/' . Fixtures::PAYMENT_ID . '/refund',
+            $otherApi->last()->path,
+        );
+        foreach ($otherApi->requests as $request) {
+            self::assertSame('Bearer ' . Fixtures::OTHER_KEY, $request->header('authorization'));
+        }
+        self::assertCount(4, $this->api->requests);
+
+        // Por id, con el estilo global, es deleteById(): delete() es del que ya tenés.
+        $error = self::assertThrows(
+            \Error::class,
+            // @phpstan-ignore method.staticCall, argument.type (como PaymentLink.delete(id))
+            static fn() => PaymentLink::delete(Fixtures::PAYMENT_LINK_ID),
+            'cannot be called statically',
+        );
+        self::assertSame(\Error::class, $error::class);
+        $actions = [
+            'no se puede actualizar' => static fn(PaymentLink $link): mixed => $link->update(
+                ['title' => 'Remera'],
+            ),
+            'no se puede eliminar' => static fn(PaymentLink $link): mixed => $link->delete(),
+            'no se pueden listar sus pagos' => static fn(PaymentLink $link): mixed => $link
+                ->listPayments(),
+        ];
+        foreach ($actions as $problem => $action) {
+            foreach ([[], ['id' => ''], ['id' => null], ['id' => 1042]] as $values) {
+                $link = PaymentLink::constructFrom(['object' => 'payment_link', ...$values]);
+                self::assertThrows(
+                    \ValueError::class,
+                    static fn() => $action($link),
+                    "Este PaymentLink no tiene id: {$problem}.",
+                );
+            }
+        }
+        self::assertCount(4, $this->api->requests);
+    }
+
+    /**
+     * Un payment.succeeded firmado, del pago de un link: metadata trae el id del link y con él lo
+     * consultás con el estilo global.
+     */
+    public function testLinkPaymentEventsFromWebhookConstructEventUseTheGlobalStyle(): void
+    {
+        $this->globalApi();
+        $body = json_encode(Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED, JSON_THROW_ON_ERROR);
+        $header = WebhookSignature::generateHeader($body, Fixtures::WEBHOOK_SECRET);
+        $event = Webhook::constructEvent($body, $header, Fixtures::WEBHOOK_SECRET);
+        $payment = $event->data->object;
+        self::assertInstanceOf(Payment::class, $payment);
+        $linkId = $payment->metadata['payment_link'] ?? null;
+        self::assertSame(Fixtures::PAYMENT_LINK_ID, $linkId);
+        $this->api->add(200, Fixtures::PAYMENT_LINK);
+        self::assertSame('Remera negra', PaymentLink::retrieve($linkId)->title);
+        self::assertSame('Bearer ' . Fixtures::TEST_KEY, $this->lastAuthorization());
+    }
+
+    /** Sin ninguna clave, los diez fallan antes de mandar nada. */
+    public function testProductsAndLinksWithoutAnyKey(): void
+    {
+        RayaCash::setHttpClient($this->api);
+        $calls = [
+            static fn(): mixed => Product::create(['name' => 'Remera', 'unit_price' => 15000]),
+            static fn(): mixed => Product::retrieve(Fixtures::PRODUCT_ID),
+            static fn(): mixed => Product::list(),
+            static fn(): mixed => Product::updateById(Fixtures::PRODUCT_ID, ['name' => 'x']),
+            static fn(): mixed => PaymentLink::create(
+                ['items' => [['product' => Fixtures::PRODUCT_ID]]],
+            ),
+            static fn(): mixed => PaymentLink::retrieve(Fixtures::PAYMENT_LINK_ID),
+            static fn(): mixed => PaymentLink::list(),
+            static fn(): mixed => PaymentLink::updateById(
+                Fixtures::PAYMENT_LINK_ID,
+                ['title' => 'x'],
+            ),
+            static fn(): mixed => PaymentLink::deleteById(Fixtures::PAYMENT_LINK_ID),
+            static fn(): mixed => PaymentLink::listPaymentsById(Fixtures::PAYMENT_LINK_ID),
+        ];
+        foreach ($calls as $call) {
+            self::assertThrows(AuthenticationException::class, $call, errorCode: 'API_KEY_MISSING');
+        }
+        self::assertSame([], $this->api->requests);
     }
 
     /**
@@ -1610,6 +1995,91 @@ final class GlobalTest extends TestCase
                 ->deactivate([], $options),
             '$merchant->deactivate recibe 1 argumento (options), no 2: las opciones van en el '
                 . "primero, como ['api_key' => …].",
+        ];
+        yield 'Product::create' => [
+            static fn(): mixed => Product::create(
+                ['name' => 'Remera negra', 'unit_price' => 15000],
+                [],
+                $options,
+            ),
+            'Product::create recibe 2 argumentos (params y options), no 3: las opciones van en el '
+                . "segundo, como ['api_key' => …].",
+        ];
+        yield 'Product::retrieve' => [
+            static fn(): mixed => Product::retrieve('prod_x', [], $options),
+            'Product::retrieve recibe 2 argumentos (productId y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
+        ];
+        yield 'Product::list' => [
+            static fn(): mixed => Product::list([], [], $options),
+            'Product::list recibe 2 argumentos (params y options), no 3: las opciones van en el '
+                . "segundo, como ['api_key' => …].",
+        ];
+        yield 'Product::updateById' => [
+            static fn(): mixed => Product::updateById('prod_x', ['name' => 'x'], [], $options),
+            'Product::updateById recibe 3 argumentos (productId, params y options), no 4: las '
+                . "opciones van en el tercero, como ['api_key' => …].",
+        ];
+        yield '$product->update' => [
+            static fn(): mixed => Product::constructFrom(['object' => 'product', 'id' => 'prod_x'])
+                ->update(['name' => 'x'], [], $options),
+            '$product->update recibe 2 argumentos (params y options), no 3: las opciones van en '
+                . "el segundo, como ['api_key' => …].",
+        ];
+        $link = PaymentLink::constructFrom(['object' => 'payment_link', 'id' => 'plink_x']);
+        yield 'PaymentLink::create' => [
+            static fn(): mixed => PaymentLink::create(
+                ['items' => [['product' => 'prod_x']]],
+                [],
+                $options,
+            ),
+            'PaymentLink::create recibe 2 argumentos (params y options), no 3: las opciones van en '
+                . "el segundo, como ['api_key' => …].",
+        ];
+        yield 'PaymentLink::retrieve' => [
+            static fn(): mixed => PaymentLink::retrieve('plink_x', [], $options),
+            'PaymentLink::retrieve recibe 2 argumentos (paymentLinkId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'PaymentLink::list' => [
+            static fn(): mixed => PaymentLink::list([], [], $options),
+            'PaymentLink::list recibe 2 argumentos (params y options), no 3: las opciones van en '
+                . "el segundo, como ['api_key' => …].",
+        ];
+        yield 'PaymentLink::updateById' => [
+            static fn(): mixed => PaymentLink::updateById(
+                'plink_x',
+                ['title' => 'x'],
+                [],
+                $options,
+            ),
+            'PaymentLink::updateById recibe 3 argumentos (paymentLinkId, params y options), no 4: '
+                . "las opciones van en el tercero, como ['api_key' => …].",
+        ];
+        yield 'PaymentLink::deleteById' => [
+            static fn(): mixed => PaymentLink::deleteById('plink_x', [], $options),
+            'PaymentLink::deleteById recibe 2 argumentos (paymentLinkId y options), no 3: las '
+                . "opciones van en el segundo, como ['api_key' => …].",
+        ];
+        yield 'PaymentLink::listPaymentsById' => [
+            static fn(): mixed => PaymentLink::listPaymentsById('plink_x', [], [], $options),
+            'PaymentLink::listPaymentsById recibe 3 argumentos (paymentLinkId, params y options), '
+                . "no 4: las opciones van en el tercero, como ['api_key' => …].",
+        ];
+        yield '$paymentLink->update' => [
+            static fn(): mixed => $link->update(['title' => 'x'], [], $options),
+            '$paymentLink->update recibe 2 argumentos (params y options), no 3: las opciones van '
+                . "en el segundo, como ['api_key' => …].",
+        ];
+        yield '$paymentLink->delete' => [
+            static fn(): mixed => $link->delete([], $options),
+            '$paymentLink->delete recibe 1 argumento (options), no 2: las opciones van en el '
+                . "primero, como ['api_key' => …].",
+        ];
+        yield '$paymentLink->listPayments' => [
+            static fn(): mixed => $link->listPayments([], [], $options),
+            '$paymentLink->listPayments recibe 2 argumentos (params y options), no 3: las opciones '
+                . "van en el segundo, como ['api_key' => …].",
         ];
         yield 'DedicatedAccount::create' => [
             static fn(): mixed => DedicatedAccount::create(['amount' => 45000], [], $options),

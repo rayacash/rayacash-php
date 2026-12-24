@@ -12,9 +12,11 @@ use RayaCash\Exception\AuthenticationException;
 use RayaCash\Exception\NotFoundException;
 use RayaCash\Exception\SignatureVerificationException;
 use RayaCash\HttpClient\HttpClientInterface;
+use RayaCash\HttpClient\TransportException;
 use RayaCash\Internal\Transport;
 use RayaCash\ListObject;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
 use RayaCash\RayaCash;
 use RayaCash\RayaClient;
 use RayaCash\RayaObject;
@@ -765,7 +767,7 @@ final class ClientTest extends TestCase
             [
                 static fn() => $keyless->rawRequest('put', 'v1/x', body: $body, options: $all),
                 \ValueError::class,
-                'La API solo acepta GET y POST.',
+                'La API solo acepta GET, POST y DELETE.',
             ],
             [
                 static fn() => $keyless->rawRequest('get', 'v1/x', body: $body, options: $all),
@@ -791,6 +793,36 @@ final class ClientTest extends TestCase
                 static fn() => $client->rawRequest('get', '/v1/x', options: $all),
                 \ValueError::class,
                 'La Idempotency-Key solo va en los POST.',
+            ],
+            // Un DELETE pasa por lo mismo, en el mismo orden.
+            [
+                static fn() => $keyless->rawRequest('delete', 'v1/x', body: $body, options: $all),
+                \ValueError::class,
+                'La ruta tiene que empezar con /, como /v1/balance.',
+            ],
+            [
+                static fn() => $keyless->rawRequest('delete', '/v1/x', body: $body, options: $all),
+                AuthenticationException::class,
+                'Falta la clave: pasá tu clave secreta',
+            ],
+            [
+                static fn() => $client->rawRequest('delete', '/v1/x', body: $body, options: $all),
+                \ValueError::class,
+                'Un DELETE no lleva body.',
+            ],
+            [
+                static fn() => $client->rawRequest('delete', '/v1/x', options: $all),
+                \ValueError::class,
+                'La Idempotency-Key solo va en los POST.',
+            ],
+            [
+                static fn() => $client->rawRequest(
+                    'delete',
+                    '/v1/x',
+                    options: ['timeout' => 0, 'max_network_retries' => -1],
+                ),
+                \ValueError::class,
+                'timeout tiene que ser un número de segundos mayor que 0.',
             ],
             [
                 static fn() => $client->rawRequest(
@@ -1048,6 +1080,58 @@ final class ClientTest extends TestCase
         );
     }
 
+    /** Node: «rawRequest con delete: sin body, Content-Type ni Idempotency-Key, y con su clase». */
+    public function testRawRequestDelete(): void
+    {
+        $client = $this->api->client();
+        $path = '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        foreach (['delete', 'DELETE', 'Delete'] as $method) {
+            $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+            $link = $client->rawRequest($method, $path);
+            self::assertInstanceOf(PaymentLink::class, $link);
+            self::assertSame(PaymentLink::STATUS_INACTIVE, $link->status);
+            self::assertNull($link->getLastResponse()?->idempotencyKey);
+            $request = $this->api->last();
+            self::assertSame('DELETE', $request->method);
+            self::assertSame("https://api.raya.cash{$path}", $request->url);
+            self::assertNull($request->body);
+            self::assertNull($request->header('content-type'));
+            self::assertNull($request->header('idempotency-key'));
+            self::assertSame(self::bearer(Fixtures::TEST_KEY), $this->authorization());
+        }
+        // Los params van en la query, como en un GET (uno en null no viaja), y valen las opciones.
+        $this->api->add(200, ['object' => 'nuevo']);
+        $other = $client->rawRequest(
+            'delete',
+            '/v1/algo/x',
+            params: ['modo' => 'total', 'nada' => null],
+            body: null,
+            options: ['api_key' => Fixtures::OTHER_KEY, 'timeout' => 5, 'max_network_retries' => 0],
+        );
+        self::assertSame(RayaObject::class, $other::class);
+        self::assertSame('https://api.raya.cash/v1/algo/x?modo=total', $this->api->last()->url);
+        self::assertNull($this->api->last()->body);
+        self::assertSame(self::bearer(Fixtures::OTHER_KEY), $this->authorization());
+        self::assertSame([5.0, 5.0], $this->lastTimeouts());
+    }
+
+    /** Un DELETE es idempotente: se reintenta como un GET, siempre sin clave. */
+    public function testRawRequestDeleteRetries(): void
+    {
+        $this->api->failWith(TransportException::network('sin red'));
+        $this->api->addError(500, 'INTERNAL_ERROR');
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $this->api->client()
+            ->rawRequest('delete', '/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID);
+        self::assertCount(3, $this->api->requests);
+        foreach ($this->api->requests as $request) {
+            self::assertSame('DELETE', $request->method);
+            self::assertNull($request->body);
+            self::assertNull($request->header('idempotency-key'));
+        }
+        self::assertSame([0.5, 1.0], $this->sleeps);
+    }
+
     /**
      * PHP: el body va siempre como objeto JSON ({} aunque sea un array vacío, sin los null) y un
      * POST sin body va sin Content-Type, con la Idempotency-Key de las opciones.
@@ -1123,7 +1207,11 @@ final class ClientTest extends TestCase
      */
     public static function invalidRawRequests(): iterable
     {
-        yield 'PUT' => ['put', '/v1/balance', null, null, [], 'La API solo acepta GET y POST.'];
+        $methods = 'La API solo acepta GET, POST y DELETE.';
+        yield 'PUT' => ['put', '/v1/balance', null, null, [], $methods];
+        yield 'PATCH' => ['patch', '/v1/balance', null, ['a' => 1], [], $methods];
+        yield 'HEAD' => ['head', '/v1/balance', null, null, [], $methods];
+        yield 'sin método' => ['', '/v1/balance', null, null, [], $methods];
         yield 'sin la barra inicial' => [
             'get',
             'v1/balance',
@@ -1149,9 +1237,22 @@ final class ClientTest extends TestCase
             [],
             'Un GET no lleva body: mandá los filtros en params.',
         ];
+        // Un DELETE va como un GET: sin body (tampoco uno vacío) y sin Idempotency-Key.
+        $noBody = 'Un DELETE no lleva body.';
+        yield 'DELETE con body' => ['delete', '/v1/things/x', null, ['a' => 1], [], $noBody];
+        yield 'DELETE con un body vacío' => ['DELETE', '/v1/things/x', null, [], [], $noBody];
+        yield 'idempotency_key en un DELETE' => [
+            'delete',
+            '/v1/things/x',
+            null,
+            null,
+            ['idempotency_key' => 'x'],
+            'La Idempotency-Key solo va en los POST.',
+        ];
         // La ruta va sin query ni fragmento, como en Python y Node.
         $path = 'La ruta va sin query (usá params) y con los ids codificados con rawurlencode().';
         yield 'con query' => ['get', '/v1/transfers?limit=1', null, null, [], $path];
+        yield 'con query, en un DELETE' => ['delete', '/v1/things/x?y=1', null, null, [], $path];
         yield 'con fragmento' => ['get', '/v1/transfers#x', null, null, [], $path];
         // Ni \ ni caracteres de control, como en Python y Node (fetch convierte \ en / y saca los
         // saltos y los tabs). El id con \ va codificado: %5C.

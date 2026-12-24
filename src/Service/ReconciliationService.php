@@ -33,7 +33,7 @@ class ReconciliationService
     private const PATH = '/v1/reconciliations';
     private const METHOD = 'reconciliations->create';
 
-    // El espejo de la API (publicapi/reconciliation_params.py): en este orden viaja el body.
+    // El espejo de la API: en ese orden viaja el body.
     private const CREATE_PARAMS = ['coelsa_id'];
 
     // La API no usa Idempotency-Key acá: no se acepta ni entre los parámetros ni en las opciones.

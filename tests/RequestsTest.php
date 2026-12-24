@@ -12,6 +12,7 @@ use RayaCash\Exception\AuthenticationException;
 use RayaCash\Exception\ConflictException;
 use RayaCash\Exception\IdempotencyException;
 use RayaCash\Exception\InvalidRequestException;
+use RayaCash\Exception\NotFoundException;
 use RayaCash\Exception\PermissionDeniedException;
 use RayaCash\Exception\RateLimitException;
 use RayaCash\Exception\RayaException;
@@ -20,6 +21,7 @@ use RayaCash\HttpClient\TransportException;
 use RayaCash\Internal\Log;
 use RayaCash\Internal\Timing;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
 use RayaCash\RayaCash;
 use RayaCash\RayaClient;
 use RayaCash\Tests\Support\Fixtures;
@@ -275,6 +277,161 @@ final class RequestsTest extends TestCase
             $error->getMessage(),
         );
         self::assertStringNotContainsString('Idempotency-Key', $error->getMessage());
+    }
+
+    // --- DELETE: idempotente, así que se reintenta como un GET --------------------------------
+
+    /**
+     * Node: «un DELETE reintenta…». Lo mismo que un GET, siempre sin body ni Idempotency-Key.
+     *
+     * @return iterable<string, array{
+     *     TransportException|array{int, string, array<string, string>},
+     *     float,
+     * }>
+     */
+    public static function deleteRetried(): iterable
+    {
+        yield 'un corte de red' => [TransportException::network('sin red'), 0.5];
+        yield 'el timeout del intento' => [TransportException::timeout('lento'), 0.5];
+        yield 'un 408' => [[408, 'REQUEST_TIMEOUT', []], 0.5];
+        yield 'un 429' => [[429, 'RATE_LIMITED', ['Retry-After' => '7']], 7.0];
+        yield 'un 500' => [[500, 'INTERNAL_ERROR', []], 0.5];
+        yield 'un 503 con Retry-After corto' => [
+            [503, 'TEMPORARILY_UNAVAILABLE', ['Retry-After' => '5']],
+            5.0,
+        ];
+    }
+
+    /** @param TransportException|array{int, string, array<string, string>} $failure */
+    #[DataProvider('deleteRetried')]
+    public function testDeleteIsRetriedWithoutAKey(
+        TransportException|array $failure,
+        float $expectedSleep,
+    ): void {
+        if ($failure instanceof TransportException) {
+            $this->api->failWith($failure);
+        } else {
+            [$status, $code, $headers] = $failure;
+            $this->api->addError($status, $code, headers: $headers);
+        }
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $link = $this->api->client()->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID);
+        self::assertSame(PaymentLink::class, $link::class);
+        self::assertSame(PaymentLink::STATUS_INACTIVE, $link->status);
+        self::assertNull($link->getLastResponse()?->idempotencyKey);
+        $this->assertPlainDeletes(2);
+        self::assertSame([$expectedSleep], $this->sleeps);
+    }
+
+    /**
+     * Node: «un DELETE no reintenta…».
+     *
+     * @return iterable<string, array{
+     *     int,
+     *     string,
+     *     array<string, string>,
+     *     class-string<RayaException>,
+     * }>
+     */
+    public static function deleteNotRetried(): iterable
+    {
+        $rows = [
+            [400, 'PARAMETER_INVALID', [], InvalidRequestException::class],
+            [403, 'API_NOT_ENABLED', [], PermissionDeniedException::class],
+            [404, 'PAYMENT_LINK_NOT_FOUND', [], NotFoundException::class],
+            [429, 'RATE_LIMITED', ['Retry-After' => '120'], RateLimitException::class],
+            [503, 'API_UNAVAILABLE', [], ApiException::class],
+        ];
+        foreach ($rows as [$status, $code, $headers, $class]) {
+            yield self::rowName($status, $code, $headers) => [$status, $code, $headers, $class];
+        }
+    }
+
+    /**
+     * @param array<string, string> $headers
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('deleteNotRetried')]
+    public function testDeleteIsNotRetriedOnA4xxNorWhenTheApiIsOff(
+        int $status,
+        string $code,
+        array $headers,
+        string $class,
+    ): void {
+        $this->api->addError($status, $code, headers: $headers);
+        $client = $this->api->client();
+        $error = self::assertThrows(
+            $class,
+            static fn() => $client->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID),
+            errorCode: $code,
+        );
+        self::assertSame($class, $error::class);
+        self::assertNull($error->getIdempotencyKey());
+        $this->assertPlainDeletes(1);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * Node: «un DELETE se rinde después de maxNetworkRetries, y su error no pide reintentar con la
+     * clave».
+     */
+    public function testDeleteGivesUpAfterMaxNetworkRetries(): void
+    {
+        for ($i = 0; $i < 3; $i++) {
+            $this->api->failWith(TransportException::network('sin red'));
+        }
+        $client = $this->api->client();
+        $error = self::assertThrows(
+            ApiConnectionException::class,
+            static fn() => $client->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID),
+            errorCode: 'NETWORK_ERROR',
+        );
+        self::assertTrue($error->shouldRetry());
+        self::assertNull($error->getIdempotencyKey());
+        self::assertSame(
+            'No pudimos conectarnos con la API de Raya (sin red).',
+            $error->getMessage(),
+        );
+        $this->assertPlainDeletes(3);
+        self::assertSame([0.5, 1.0], $this->sleeps);
+
+        $this->api->addError(500, 'INTERNAL_ERROR');
+        self::assertThrows(
+            ApiException::class,
+            static fn() => $client->paymentLinks->delete(
+                Fixtures::PAYMENT_LINK_ID,
+                ['max_network_retries' => 0],
+            ),
+        );
+        $this->assertPlainDeletes(4);
+        self::assertSame([0.5, 1.0], $this->sleeps);
+    }
+
+    /** Node: «los logs de un DELETE: su método y su ruta, sin clave de idempotencia». */
+    public function testDeleteLogs(): void
+    {
+        $client = $this->api->client();
+        Log::resetEnv('debug');
+        Timing::$monotonic = static fn(): float => 0.0;
+        $this->api->addError(500, 'INTERNAL_ERROR');
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $client->paymentLinks->delete(Fixtures::PAYMENT_LINK_ID);
+        $path = 'method=DELETE path=/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID;
+        // Sin query ni clave no hay detalle, tampoco en debug.
+        self::assertSame(
+            [
+                "message=\"Request a la API de Raya\" {$path} attempt=1",
+                "message=\"Respuesta de la API de Raya\" {$path} status=500 "
+                    . 'request_id=req_test00000000000000000001 elapsed=0.000s',
+                "message=\"Reintentando la request\" {$path} retry=1 reason=INTERNAL_ERROR "
+                    . 'delay=0.50s',
+                "message=\"Request a la API de Raya\" {$path} attempt=2",
+                "message=\"Respuesta de la API de Raya\" {$path} status=200 "
+                    . 'request_id=req_test00000000000000000002 elapsed=0.000s',
+            ],
+            $this->logLines,
+        );
+        self::assertStringNotContainsString(Fixtures::TEST_KEY, $this->logOutput());
     }
 
     public function testLocalProtocolErrorsAreNotRetried(): void
@@ -718,6 +875,75 @@ final class RequestsTest extends TestCase
             ),
             Fixtures::DEDICATED_ACCOUNT_TRANSFER_RECEIVED,
             'una conciliación',
+        ];
+        yield 'products->create' => [
+            static fn(RayaClient $client): mixed => $client->products->create(
+                ['name' => 'Remera negra', 'unit_price' => 15000],
+            ),
+            Fixtures::PAYMENT_LINK,
+            'un producto',
+        ];
+        yield 'products->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->products->retrieve(
+                Fixtures::PRODUCT_ID,
+            ),
+            Fixtures::PRODUCT_LIST,
+            'un producto',
+        ];
+        yield 'products->list' => [
+            static fn(RayaClient $client): mixed => $client->products->list(),
+            Fixtures::PRODUCT,
+            'una lista',
+        ];
+        yield 'products->update' => [
+            static fn(RayaClient $client): mixed => $client->products->update(
+                Fixtures::PRODUCT_ID,
+                ['unit_price' => 16500],
+            ),
+            Fixtures::MERCHANT_ACTIVE,
+            'un producto',
+        ];
+        yield 'paymentLinks->create' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->create(
+                ['items' => [['product' => Fixtures::PRODUCT_ID]]],
+            ),
+            Fixtures::PRODUCT,
+            'un link de pago',
+        ];
+        yield 'paymentLinks->retrieve' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->retrieve(
+                Fixtures::PAYMENT_LINK_ID,
+            ),
+            Fixtures::LINK_PAYMENT_SUCCEEDED,
+            'un link de pago',
+        ];
+        yield 'paymentLinks->list' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->list(),
+            Fixtures::PAYMENT_LINK,
+            'una lista',
+        ];
+        yield 'paymentLinks->update' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->update(
+                Fixtures::PAYMENT_LINK_ID,
+                ['title' => 'Remera negra'],
+            ),
+            Fixtures::PAYMENT_LINK_LIST,
+            'un link de pago',
+        ];
+        // El único DELETE: su error tampoco trae una clave.
+        yield 'paymentLinks->delete' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->delete(
+                Fixtures::PAYMENT_LINK_ID,
+            ),
+            Fixtures::PRODUCT_ARCHIVED,
+            'un link de pago',
+        ];
+        yield 'paymentLinks->listPayments' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->listPayments(
+                Fixtures::PAYMENT_LINK_ID,
+            ),
+            Fixtures::LINK_PAYMENT_PENDING,
+            'una lista',
         ];
     }
 
@@ -1228,6 +1454,22 @@ final class RequestsTest extends TestCase
             $name .= " ({$header}: {$value})";
         }
         return $name;
+    }
+
+    /** Todas las requests son el DELETE del link, sin body, Content-Type ni Idempotency-Key. */
+    private function assertPlainDeletes(int $count): void
+    {
+        self::assertCount($count, $this->api->requests);
+        foreach ($this->api->requests as $request) {
+            self::assertSame('DELETE', $request->method);
+            self::assertSame(
+                'https://api.raya.cash/v1/payment_links/' . Fixtures::PAYMENT_LINK_ID,
+                $request->url,
+            );
+            self::assertNull($request->body);
+            self::assertNull($request->header('content-type'));
+            self::assertNull($request->header('idempotency-key'));
+        }
     }
 
     /** @return list<string|null> La Idempotency-Key de cada request, en orden. */

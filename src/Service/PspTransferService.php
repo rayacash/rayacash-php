@@ -24,7 +24,7 @@ class PspTransferService
 {
     private const PATH = '/v1/psp/transfers';
 
-    // El espejo de la API (pspexternal/api_params.py): en este orden viaja el body…
+    // El espejo de la API: en ese orden viaja el body…
     private const CREATE_PARAMS = ['customer', 'amount', 'destination'];
     // …y en este, la query.
     private const LIST_PARAMS = [

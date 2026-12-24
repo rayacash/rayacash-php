@@ -31,7 +31,7 @@ use RayaCash\Tests\Support\TestCase;
 final class ErrorsTest extends TestCase
 {
     /**
-     * Los 70 códigos del contrato (api.md › Códigos de error), en el orden de
+     * Los 75 códigos del contrato (api.md › Códigos de error), en el orden de
      * publicapi/tests_catalog.py de la API: con los de Identidad (IDENTITY_NOT_ACTIVATED después
      * de PAYOUT_ORIGIN_UNAVAILABLE), los del sandbox (SANDBOX_NOT_SUPPORTED y SANDBOX_ONLY después
      * de APP_DISABLED), los 7 de Raya PSP, cada uno al final de su bloque de HTTP, los 2 del
@@ -45,9 +45,13 @@ final class ErrorsTest extends TestCase
      * titular desde una cuenta que solo puede transferir al mismo titular, con cualquier clave),
      * PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
      * TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en
-     * la cuenta: vienen deshabilitadas y las habilita Raya). Y los 2 de las cuentas dedicadas
+     * la cuenta: vienen deshabilitadas y las habilita Raya). Los 2 de las cuentas dedicadas
      * (1.6.0), cada uno al final de su bloque: DEDICATED_ACCOUNT_NOT_FOUND después de
-     * MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE después de DESCRIPTOR_REJECTED.
+     * MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE después de DESCRIPTOR_REJECTED. Y los 5 de la 1.8.0:
+     * los 2 del nombre comercial, al final del bloque 403 (BUSINESS_NAME_REQUIRED, el de tu
+     * negocio, y CONNECTED_ACCOUNT_NAME_REQUIRED, el de una cuenta conectada), y los 3 de los links
+     * de pago, cada uno al final de su bloque: PRODUCT_NOT_FOUND y PAYMENT_LINK_NOT_FOUND después
+     * de DEDICATED_ACCOUNT_NOT_FOUND y PRODUCT_ARCHIVED después de MERCHANT_STATUS_CONFLICT.
      */
     private const CATALOG = [
         ['INVALID_JSON', 400, InvalidRequestException::class],
@@ -82,6 +86,8 @@ final class ErrorsTest extends TestCase
         ['ACCOUNT_DESTINATION_NOT_ALLOWED', 403, PermissionDeniedException::class],
         ['PAYOUTS_NOT_ACTIVATED', 403, PermissionDeniedException::class],
         ['TRANSFERS_NOT_ENABLED', 403, PermissionDeniedException::class],
+        ['BUSINESS_NAME_REQUIRED', 403, PermissionDeniedException::class],
+        ['CONNECTED_ACCOUNT_NAME_REQUIRED', 403, PermissionDeniedException::class],
         ['TRANSFER_NOT_FOUND', 404, NotFoundException::class],
         ['PAYMENT_NOT_FOUND', 404, NotFoundException::class],
         ['NOT_FOUND', 404, NotFoundException::class],
@@ -93,6 +99,8 @@ final class ErrorsTest extends TestCase
         ['INVOICE_NOT_FOUND', 404, NotFoundException::class],
         ['MERCHANT_NOT_FOUND', 404, NotFoundException::class],
         ['DEDICATED_ACCOUNT_NOT_FOUND', 404, NotFoundException::class],
+        ['PRODUCT_NOT_FOUND', 404, NotFoundException::class],
+        ['PAYMENT_LINK_NOT_FOUND', 404, NotFoundException::class],
         ['METHOD_NOT_ALLOWED', 405, InvalidRequestException::class],
         ['IDEMPOTENCY_KEY_REUSED', 409, IdempotencyException::class],
         ['IDEMPOTENCY_KEY_IN_USE', 409, IdempotencyException::class],
@@ -102,6 +110,7 @@ final class ErrorsTest extends TestCase
         ['CUSTOMER_ALREADY_EXISTS', 409, ConflictException::class],
         ['CUSTOMER_STATUS_CONFLICT', 409, ConflictException::class],
         ['MERCHANT_STATUS_CONFLICT', 409, ConflictException::class],
+        ['PRODUCT_ARCHIVED', 409, ConflictException::class],
         ['REQUEST_TOO_LARGE', 413, InvalidRequestException::class],
         ['INSUFFICIENT_BALANCE', 422, UnprocessableEntityException::class],
         ['LIMIT_EXCEEDED', 422, UnprocessableEntityException::class],
@@ -124,10 +133,10 @@ final class ErrorsTest extends TestCase
 
     private const PARAMETER_INVALID = 'amount tiene que ser un número con hasta 2 decimales.';
 
-    public function testCatalogHasThe70Codes(): void
+    public function testCatalogHasThe75Codes(): void
     {
-        self::assertCount(70, self::CATALOG);
-        self::assertCount(70, array_unique(array_column(self::CATALOG, 0)));
+        self::assertCount(75, self::CATALOG);
+        self::assertCount(75, array_unique(array_column(self::CATALOG, 0)));
     }
 
     /**
@@ -168,10 +177,11 @@ final class ErrorsTest extends TestCase
     }
 
     /**
-     * Los 3 últimos 403 van donde los pone la API (publicapi/errors.py), al final del bloque:
+     * Los 5 últimos 403 van donde los pone la API, al final del bloque:
      * ACCOUNT_DESTINATION_NOT_ALLOWED justo después de API_KEY_DESTINATION_NOT_ALLOWED,
-     * PAYOUTS_NOT_ACTIVATED justo después, TRANSFERS_NOT_ENABLED justo después y, después, ya
-     * empiezan los 404 (TRANSFER_NOT_FOUND).
+     * PAYOUTS_NOT_ACTIVATED justo después, TRANSFERS_NOT_ENABLED justo después, los dos del nombre
+     * comercial (BUSINESS_NAME_REQUIRED y CONNECTED_ACCOUNT_NAME_REQUIRED) justo después y,
+     * después, ya empiezan los 404 (TRANSFER_NOT_FOUND).
      */
     public function testTheLast403CodesCloseTheirBlock(): void
     {
@@ -180,7 +190,9 @@ final class ErrorsTest extends TestCase
             'API_KEY_DESTINATION_NOT_ALLOWED' => 'ACCOUNT_DESTINATION_NOT_ALLOWED',
             'ACCOUNT_DESTINATION_NOT_ALLOWED' => 'PAYOUTS_NOT_ACTIVATED',
             'PAYOUTS_NOT_ACTIVATED' => 'TRANSFERS_NOT_ENABLED',
-            'TRANSFERS_NOT_ENABLED' => 'TRANSFER_NOT_FOUND',
+            'TRANSFERS_NOT_ENABLED' => 'BUSINESS_NAME_REQUIRED',
+            'BUSINESS_NAME_REQUIRED' => 'CONNECTED_ACCOUNT_NAME_REQUIRED',
+            'CONNECTED_ACCOUNT_NAME_REQUIRED' => 'TRANSFER_NOT_FOUND',
         ];
         foreach ($next as $before => $code) {
             $index = array_search($before, $codes, true);
@@ -193,9 +205,8 @@ final class ErrorsTest extends TestCase
      * Los de los merchants van donde los pone la API (publicapi/errors.py), al final de su bloque
      * de HTTP en la 1.5.0: MERCHANT_NOT_FOUND justo después de INVOICE_NOT_FOUND,
      * MERCHANT_STATUS_CONFLICT justo después de CUSTOMER_STATUS_CONFLICT y DESCRIPTOR_REJECTED
-     * justo después de TAX_ID_NOT_REGISTERED. Después de MERCHANT_STATUS_CONFLICT empieza otro
-     * status; después de los otros dos van, desde la 1.6.0, los de las cuentas dedicadas, que
-     * cierran ahora esos bloques (testTheDedicatedAccountCodesCloseTheirBlock).
+     * justo después de TAX_ID_NOT_REGISTERED. Después de cada uno sigue, en su mismo bloque, uno
+     * más nuevo: los de las cuentas dedicadas (1.6.0) y PRODUCT_ARCHIVED (1.8.0).
      */
     public function testTheMerchantCodesGoWhereTheApiPutsThem(): void
     {
@@ -208,7 +219,7 @@ final class ErrorsTest extends TestCase
         ];
         $then = [
             'MERCHANT_NOT_FOUND' => 'DEDICATED_ACCOUNT_NOT_FOUND',
-            'MERCHANT_STATUS_CONFLICT' => 'REQUEST_TOO_LARGE',
+            'MERCHANT_STATUS_CONFLICT' => 'PRODUCT_ARCHIVED',
             'DESCRIPTOR_REJECTED' => 'ALIAS_UNAVAILABLE',
         ];
         foreach ($next as $before => $code) {
@@ -216,40 +227,72 @@ final class ErrorsTest extends TestCase
             self::assertIsInt($index);
             self::assertSame($code, $codes[$index + 1] ?? null);
             self::assertSame($then[$code], $codes[$index + 2] ?? null);
+            self::assertSame($statuses[$code], $statuses[$then[$code]]);
         }
-        self::assertNotSame(
-            $statuses['MERCHANT_STATUS_CONFLICT'],
-            $statuses['REQUEST_TOO_LARGE'],
-            'MERCHANT_STATUS_CONFLICT cierra su bloque',
-        );
     }
 
     /**
      * Los 2 de las cuentas dedicadas van donde los pone la API (publicapi/errors.py), cada uno al
-     * final de su bloque de HTTP: DEDICATED_ACCOUNT_NOT_FOUND (404) justo después de
-     * MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE (422) justo después de DESCRIPTOR_REJECTED, y después
-     * de cada uno empieza otro status.
+     * final de su bloque de HTTP en la 1.6.0: DEDICATED_ACCOUNT_NOT_FOUND (404) justo después de
+     * MERCHANT_NOT_FOUND (y, desde la 1.8.0, antes de los de los links de pago) y ALIAS_UNAVAILABLE
+     * (422) justo después de DESCRIPTOR_REJECTED, donde cierra su bloque.
      */
-    public function testTheDedicatedAccountCodesCloseTheirBlock(): void
+    public function testTheDedicatedAccountCodesGoWhereTheApiPutsThem(): void
     {
         $codes = array_column(self::CATALOG, 0);
         $statuses = array_column(self::CATALOG, 1, 0);
         $next = [
-            'MERCHANT_NOT_FOUND' => 'DEDICATED_ACCOUNT_NOT_FOUND',
-            'DESCRIPTOR_REJECTED' => 'ALIAS_UNAVAILABLE',
+            'MERCHANT_NOT_FOUND' => ['DEDICATED_ACCOUNT_NOT_FOUND', 'PRODUCT_NOT_FOUND'],
+            'DESCRIPTOR_REJECTED' => ['ALIAS_UNAVAILABLE', 'RATE_LIMITED'],
         ];
-        foreach ($next as $before => $code) {
+        foreach ($next as $before => [$code, $after]) {
             $index = array_search($before, $codes, true);
             self::assertIsInt($index);
-            self::assertSame($code, $codes[$index + 1] ?? null);
+            self::assertSame([$code, $after], array_slice($codes, $index + 1, 2));
             self::assertSame($statuses[$before], $statuses[$code]);
-            $after = $codes[$index + 2] ?? null;
-            self::assertIsString($after);
-            self::assertNotSame($statuses[$code], $statuses[$after], "{$code} cierra su bloque");
         }
         self::assertSame(
-            [404, 422],
-            [$statuses['DEDICATED_ACCOUNT_NOT_FOUND'], $statuses['ALIAS_UNAVAILABLE']],
+            [404, 422, 429],
+            [
+                $statuses['DEDICATED_ACCOUNT_NOT_FOUND'],
+                $statuses['ALIAS_UNAVAILABLE'],
+                $statuses['RATE_LIMITED'],
+            ],
+        );
+    }
+
+    /**
+     * Los 3 de los links de pago van donde los pone la API, cada uno al final de su bloque de HTTP:
+     * PRODUCT_NOT_FOUND y PAYMENT_LINK_NOT_FOUND (404) justo después de DEDICATED_ACCOUNT_NOT_FOUND
+     * y PRODUCT_ARCHIVED (409) justo después de MERCHANT_STATUS_CONFLICT, y después de cada bloque
+     * empieza otro status.
+     */
+    public function testThePaymentLinkCodesCloseTheirBlock(): void
+    {
+        $codes = array_column(self::CATALOG, 0);
+        $statuses = array_column(self::CATALOG, 1, 0);
+        $next = [
+            'DEDICATED_ACCOUNT_NOT_FOUND' => ['PRODUCT_NOT_FOUND', 'PAYMENT_LINK_NOT_FOUND'],
+            'MERCHANT_STATUS_CONFLICT' => ['PRODUCT_ARCHIVED'],
+        ];
+        foreach ($next as $before => $block) {
+            $index = array_search($before, $codes, true);
+            self::assertIsInt($index);
+            self::assertSame($block, array_slice($codes, $index + 1, count($block)));
+            foreach ($block as $code) {
+                self::assertSame($statuses[$before], $statuses[$code]);
+            }
+            $after = $codes[$index + 1 + count($block)] ?? null;
+            self::assertIsString($after);
+            self::assertNotSame($statuses[$before], $statuses[$after], "{$before}: cierra acá");
+        }
+        self::assertSame(
+            [404, 404, 409],
+            [
+                $statuses['PRODUCT_NOT_FOUND'],
+                $statuses['PAYMENT_LINK_NOT_FOUND'],
+                $statuses['PRODUCT_ARCHIVED'],
+            ],
         );
     }
 
@@ -284,8 +327,10 @@ final class ErrorsTest extends TestCase
             'INVOICE_NOT_FOUND',
             'MERCHANT_NOT_FOUND',
             'DEDICATED_ACCOUNT_NOT_FOUND',
+            'PRODUCT_NOT_FOUND',
+            'PAYMENT_LINK_NOT_FOUND',
         ];
-        self::assertSame($notFound, self::catalogRun('TRANSFER_NOT_FOUND', 11));
+        self::assertSame($notFound, self::catalogRun('TRANSFER_NOT_FOUND', 13));
         $statuses = array_column(self::CATALOG, 1);
         $sorted = $statuses;
         sort($sorted);
@@ -677,13 +722,15 @@ final class ErrorsTest extends TestCase
     }
 
     /**
-     * Los 3 últimos 403, con el mensaje exacto de la API (publicapi/errors.py) y sin data:
-     * ACCOUNT_DESTINATION_NOT_ALLOWED (la cuenta solo puede transferir al mismo titular, con
-     * cualquier clave), PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados) y
-     * TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas:
-     * vienen deshabilitadas y se piden a soporte@raya.cash).
+     * Los 5 últimos 403, con el mensaje exacto de la API: ACCOUNT_DESTINATION_NOT_ALLOWED (la
+     * cuenta solo puede transferir al mismo titular, con cualquier clave), PAYOUTS_NOT_ACTIVATED
+     * (crear un payout sin los payouts activados), TRANSFERS_NOT_ENABLED (crear una transferencia
+     * sin las transferencias por API habilitadas: vienen deshabilitadas y se piden a
+     * soporte@raya.cash), BUSINESS_NAME_REQUIRED (cobrar sin el nombre comercial de tu negocio, con
+     * lo que falta en data.missing) y CONNECTED_ACCOUNT_NAME_REQUIRED (cobrar para una cuenta
+     * conectada que no tiene el suyo).
      *
-     * @return iterable<string, array{string, string}>
+     * @return iterable<string, array{0: string, 1: string, 2?: array<string, list<string>>}>
      */
     public static function last403Codes(): iterable
     {
@@ -701,14 +748,29 @@ final class ErrorsTest extends TestCase
             'Las transferencias por API no están habilitadas para tu cuenta. Escribinos a '
                 . 'soporte@raya.cash para habilitarlas.',
         ];
+        yield 'BUSINESS_NAME_REQUIRED' => [
+            'BUSINESS_NAME_REQUIRED',
+            'Debes configurar tu nombre comercial en '
+                . "'https://raya.cash/dashboard/settings/business' para usar este endpoint",
+            ['missing' => ['business_name']],
+        ];
+        yield 'CONNECTED_ACCOUNT_NAME_REQUIRED' => [
+            'CONNECTED_ACCOUNT_NAME_REQUIRED',
+            'La cuenta conectada tiene que configurar su nombre comercial en '
+                . "'https://raya.cash/dashboard/settings/business' para recibir pagos",
+        ];
     }
 
+    /** @param array<string, list<string>>|null $data */
     #[DataProvider('last403Codes')]
-    public function testTheLast403CodesKeepTheirMessageAndData(string $code, string $message): void
-    {
+    public function testTheLast403CodesKeepTheirMessageAndData(
+        string $code,
+        string $message,
+        ?array $data = null,
+    ): void {
         $error = self::makeError(
             403,
-            ['error' => ['code' => $code, 'message' => $message, 'data' => null]],
+            ['error' => ['code' => $code, 'message' => $message, 'data' => $data]],
             [],
             'key-403',
         );
@@ -716,7 +778,7 @@ final class ErrorsTest extends TestCase
         self::assertSame($code, $error->getErrorCode());
         self::assertSame(403, $error->getCode()); // en PHP, getCode() es el status HTTP
         self::assertSame($message, $error->getMessage());
-        self::assertNull($error->getData());
+        self::assertSame($data, $error->getData());
         self::assertSame('key-403', $error->getIdempotencyKey());
         self::assertNull($error->getRetryAfter());
         // Un 403 no cambia con otro intento: el SDK no lo reintenta.
@@ -898,6 +960,133 @@ final class ErrorsTest extends TestCase
         }
         // Ninguno se reintenta: un 4xx no cambia con otro intento.
         self::assertFalse(Retry::shouldRetryResponse($status, $code, null));
+    }
+
+    /**
+     * Los 3 códigos de los links de pago, con el mensaje exacto de la API: PRODUCT_NOT_FOUND sin
+     * data con el id en la ruta, y con data.field si el producto vino en un ítem de un link;
+     * PAYMENT_LINK_NOT_FOUND siempre sin data; y PRODUCT_ARCHIVED con data.field.
+     *
+     * @return iterable<string, array{
+     *     int,
+     *     string,
+     *     string,
+     *     array<string, string>|null,
+     *     class-string<RayaException>,
+     *     string|null,
+     * }>
+     */
+    public static function paymentLinkCodes(): iterable
+    {
+        yield 'PRODUCT_NOT_FOUND' => [
+            404,
+            'PRODUCT_NOT_FOUND',
+            'No encontramos ese producto.',
+            null,
+            NotFoundException::class,
+            null,
+        ];
+        yield 'PRODUCT_NOT_FOUND en paymentLinks->create' => [
+            404,
+            'PRODUCT_NOT_FOUND',
+            'No encontramos ese producto.',
+            ['field' => 'items[0].product'],
+            NotFoundException::class,
+            'items[0].product',
+        ];
+        yield 'PAYMENT_LINK_NOT_FOUND' => [
+            404,
+            'PAYMENT_LINK_NOT_FOUND',
+            'No encontramos ese link de pago.',
+            null,
+            NotFoundException::class,
+            null,
+        ];
+        yield 'PRODUCT_ARCHIVED' => [
+            409,
+            'PRODUCT_ARCHIVED',
+            'Ese producto está archivado. Volvé a activarlo o usá otro.',
+            ['field' => 'items[1].product'],
+            ConflictException::class,
+            null,
+        ];
+    }
+
+    /**
+     * @param array<string, string>|null $data
+     * @param class-string<RayaException> $class
+     */
+    #[DataProvider('paymentLinkCodes')]
+    public function testPaymentLinkCodesKeepTheirMessageAndData(
+        int $status,
+        string $code,
+        string $message,
+        ?array $data,
+        string $class,
+        ?string $param,
+    ): void {
+        $error = self::makeError(
+            $status,
+            ['error' => ['code' => $code, 'message' => $message, 'data' => $data]],
+            [],
+            'key-link',
+        );
+        self::assertSame($class, $error::class);
+        self::assertSame($code, $error->getErrorCode());
+        self::assertSame($status, $error->getCode()); // en PHP, getCode() es el status HTTP
+        self::assertSame($message, $error->getMessage());
+        self::assertSame($data, $error->getData());
+        self::assertSame('key-link', $error->getIdempotencyKey());
+        // Un 404 es un InvalidRequestException: con data.field, getParam() dice qué ítem falló.
+        if ($error instanceof InvalidRequestException) {
+            self::assertSame($param, $error->getParam());
+        }
+        // Ninguno se reintenta: un 4xx no cambia con otro intento.
+        self::assertFalse(Retry::shouldRetryResponse($status, $code, null));
+    }
+
+    /**
+     * Los topes de los links de pago: LIMIT_EXCEEDED (422) con cuál es en data.limit y su valor en
+     * data.max. Un string y un entero, tal cual los mandó la API.
+     *
+     * @return iterable<string, array{string, int, string}>
+     */
+    public static function paymentLinkLimits(): iterable
+    {
+        yield 'payment_links' => [
+            'payment_links',
+            100,
+            'Llegaste al máximo de links de pago activos. Eliminá los que ya no uses.',
+        ];
+        yield 'products' => [
+            'products',
+            500,
+            'Llegaste al máximo de productos (los archivados también cuentan). Podés crear el link '
+                . 'con un ítem suelto: name y unit_price.',
+        ];
+        yield 'product_images' => [
+            'product_images',
+            50,
+            'Llegaste al máximo de imágenes de productos por hoy. Probá de nuevo mañana.',
+        ];
+    }
+
+    #[DataProvider('paymentLinkLimits')]
+    public function testThePaymentLinkLimitsCarryTheirData(
+        string $limit,
+        int $max,
+        string $message,
+    ): void {
+        $data = ['limit' => $limit, 'max' => $max];
+        $error = self::makeError(
+            422,
+            ['error' => ['code' => 'LIMIT_EXCEEDED', 'message' => $message, 'data' => $data]],
+        );
+        self::assertSame(UnprocessableEntityException::class, $error::class);
+        self::assertSame('LIMIT_EXCEEDED', $error->getErrorCode());
+        self::assertSame($message, $error->getMessage());
+        self::assertSame($data, $error->getData());
+        self::assertFalse(Retry::shouldRetryResponse(422, 'LIMIT_EXCEEDED', null));
     }
 
     /** El tope de verificaciones de Identidad: RATE_LIMITED con data.limit y Retry-After. */

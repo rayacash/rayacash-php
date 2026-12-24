@@ -43,7 +43,13 @@ try {
 // hay 15 s.
 $object = $event->data->object ?? null; // ?? porque no todo evento trae data
 if ($event->type === Event::TYPE_PAYMENT_SUCCEEDED && $object instanceof Payment) {
-    error_log("Pagaron el pedido {$object->external_reference}: entregalo.");
+    // Un pago de un link de pago trae el id del link en metadata y external_reference en null.
+    $linkId = $object->metadata['payment_link'] ?? null;
+    error_log(
+        $linkId !== null
+            ? "Pagaron el link {$linkId}: entregá su pedido."
+            : "Pagaron el pedido {$object->external_reference}: entregalo.",
+    );
 } elseif ($event->type === Event::TYPE_PAYMENT_FAILED) {
     error_log('Transfirieron de menos: devolvemos el dinero solos. No entregues el pedido.');
 } elseif ($event->type === Event::TYPE_TRANSFER_RECEIVED && $object instanceof Transfer) {

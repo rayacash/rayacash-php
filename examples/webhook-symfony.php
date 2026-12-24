@@ -57,7 +57,14 @@ final class RayaWebhookController
             // Los eventos pueden llegar desordenados: si necesitás el estado actual, consultalo.
             $payment = $client->payments->retrieve($object->id);
             if ($payment->status === Payment::STATUS_SUCCEEDED) {
-                $this->logger->info("Entregá el pedido {$payment->external_reference}");
+                // Un pago de un link de pago trae el id del link en metadata y
+                // external_reference en null.
+                $linkId = $payment->metadata['payment_link'] ?? null;
+                $this->logger->info(
+                    $linkId !== null
+                        ? "Pagaron el link {$linkId}: entregá su pedido."
+                        : "Pagaron el pedido {$payment->external_reference}: entregalo.",
+                );
             }
         } elseif ($event->type === Event::TYPE_TRANSFER_RECEIVED && $object instanceof Transfer) {
             $this->logger->info("Depósito de \${$object->net_amount}");

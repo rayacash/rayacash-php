@@ -16,6 +16,7 @@ use RayaCash\Internal\Text;
  */
 final class Request
 {
+    /** GET, POST o DELETE. Solo un POST lleva body. */
     public readonly string $method;
 
     /** La URL completa, con la query. */

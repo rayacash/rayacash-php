@@ -747,6 +747,41 @@ final class WebhooksTest extends TestCase
         }
     }
 
+    /**
+     * Sin eventos nuevos (desde la 1.8.0): el pago de un link avisa con el payment.succeeded de
+     * siempre, y su metadata trae el id del link, el del ítem y las unidades (un int). Es un
+     * Payment como cualquiera: se reembolsa igual, con el cliente del evento.
+     */
+    public function testConstructEventWithAPaymentOfALink(): void
+    {
+        $body = json_encode(Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED, JSON_THROW_ON_ERROR);
+        $event = $this->api->client(Fixtures::OTHER_KEY)->constructEvent(
+            $body,
+            WebhookSignature::generateHeader($body, self::SECRET),
+            self::SECRET,
+        );
+        self::assertSame([Event::TYPE_PAYMENT_SUCCEEDED, true], [$event->type, $event->livemode]);
+        $payment = $event->data->object;
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame(
+            [
+                'payment_link' => Fixtures::PAYMENT_LINK_ID,
+                'item' => Fixtures::PAYMENT_LINK_ITEM_ID,
+                'quantity' => 1,
+            ],
+            $payment->metadata,
+        );
+        self::assertSame(Fixtures::EVENT_LINK_PAYMENT_SUCCEEDED, $event->toArray());
+        $this->api->add(200, Fixtures::PAYMENT_REFUNDED);
+        self::assertSame(Payment::STATUS_REFUNDED, $payment->refund()->status);
+        self::assertSame(
+            'Bearer ' . Fixtures::OTHER_KEY,
+            $this->api->last()->header('authorization'),
+        );
+        $types = array_keys((new \ReflectionClass(Event::class))->getConstants());
+        self::assertSame([], preg_grep('/LINK|PRODUCT/', $types));
+    }
+
     public function testConstructEventTestAndUnknownTypes(): void
     {
         $event = Webhook::constructEvent(self::BODY, self::HEADER, self::SECRET);

@@ -601,6 +601,29 @@ final class EncodingTest extends TestCase
             'reconciliations->create no acepta "coelsaId" (¿quisiste decir coelsa_id?): los '
             . 'parámetros son coelsa_id.',
         ];
+        yield 'parámetro en camelCase de un producto' => [
+            static fn(RayaClient $client): mixed => $client->products->create(
+                ['name' => 'Remera negra', 'unit_price' => 15000, 'imageUrl' => 'https://x'],
+            ),
+            'products->create no acepta "imageUrl" (¿quisiste decir image_url?): los parámetros '
+            . 'son name, unit_price, description y image_url.',
+        ];
+        yield 'parámetro en camelCase de un link de pago' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->create(
+                ['title' => 'Donación', 'openAmount' => true],
+            ),
+            'paymentLinks->create no acepta "openAmount" (¿quisiste decir open_amount?): los '
+            . 'parámetros son items, title, open_amount, promotion, recurring, max_quantity, '
+            . 'max_payments, collect y after_payment.',
+        ];
+        yield 'clave en camelCase adentro de un link de pago' => [
+            static fn(RayaClient $client): mixed => $client->paymentLinks->update(
+                Fixtures::PAYMENT_LINK_ID,
+                ['collect' => ['dni' => true, 'dniEach' => true]],
+            ),
+            'collect no acepta "dniEach" (¿quisiste decir dni_each?): los parámetros son email, '
+            . 'dni, dni_each, phone y address.',
+        ];
         yield 'filtro en camelCase' => [
             static fn(RayaClient $client): mixed => $client->transfers->list(
                 ['createdGte' => '2026-10-23T00:00:00-03:00'],

@@ -27,7 +27,7 @@ class IdentityVerificationService
 {
     private const PATH = '/v1/identity/verifications';
 
-    // El espejo de la API (identity/api_params.py): en este orden viaja el body…
+    // El espejo de la API: en ese orden viaja el body…
     private const CREATE_PARAMS = [
         'type',
         'external_reference',

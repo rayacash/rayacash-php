@@ -148,17 +148,22 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
      * PHP en otro proceso, con $stdin como entrada (o como el código, si no pasás un archivo):
      * el código de salida y lo que escribió (la salida y después los errores). Escribe poco: los
      * pipes no se llenan. Para lo que no se cambia en un proceso que ya arrancó: php.ini,
-     * disable_functions, pcre.jit.
+     * disable_functions, pcre.jit. $env se suma a tu entorno (también se lee en $_SERVER).
      *
      * @param list<string> $arguments
+     * @param array<string, string> $env
      * @return array{int, string}
      */
-    final protected static function php(array $arguments, string $stdin = ''): array
-    {
+    final protected static function php(
+        array $arguments,
+        string $stdin = '',
+        array $env = [],
+    ): array {
         $process = proc_open(
             [PHP_BINARY, ...$arguments],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
+            env_vars: [...getenv(), ...$env],
         );
         self::assertNotFalse($process);
         [$input, $output, $errors] = [$pipes[0] ?? null, $pipes[1] ?? null, $pipes[2] ?? null];

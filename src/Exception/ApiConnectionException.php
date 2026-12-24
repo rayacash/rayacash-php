@@ -49,7 +49,8 @@ class ApiConnectionException extends RayaException
      * Si se puede reintentar sin riesgo. Los POST llevan Idempotency-Key, así que nunca se
      * ejecutan dos veces, y los tres que no la llevan tampoco: el code de oauth->token se canjea
      * una sola vez, simular de nuevo un pago de prueba (simulateTransfer) responde
-     * PAYMENT_NOT_PENDING y una conciliación (reconciliations->create) solo consulta.
+     * PAYMENT_NOT_PENDING y una conciliación (reconciliations->create) solo consulta. Un DELETE
+     * repetido (paymentLinks->delete) deja lo mismo que uno solo.
      */
     public function shouldRetry(): bool
     {

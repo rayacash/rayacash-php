@@ -30,6 +30,8 @@ use RayaCash\ListObject;
 use RayaCash\Merchant;
 use RayaCash\OAuth;
 use RayaCash\Payment;
+use RayaCash\PaymentLink;
+use RayaCash\Product;
 use RayaCash\PspBalance;
 use RayaCash\PspCustomer;
 use RayaCash\PspTransfer;
@@ -333,9 +335,18 @@ final class SecurityTest extends TestCase
         );
         $this->api->add(200, Fixtures::BALANCE);
         $client->balance->retrieve(['api_key' => Fixtures::OTHER_KEY]);
-        [$post, $get] = $this->api->requests;
+        $this->api->add(200, Fixtures::PAYMENT_LINK_INACTIVE);
+        $client->paymentLinks->delete(
+            Fixtures::PAYMENT_LINK_ID,
+            ['api_key' => Fixtures::OTHER_KEY],
+        );
+        [$post, $get, $delete] = $this->api->requests;
 
-        $cases = ['POST' => [$post, Fixtures::TEST_KEY], 'GET' => [$get, Fixtures::OTHER_KEY]];
+        $cases = [
+            'POST' => [$post, Fixtures::TEST_KEY],
+            'GET' => [$get, Fixtures::OTHER_KEY],
+            'DELETE' => [$delete, Fixtures::OTHER_KEY],
+        ];
         foreach ($cases as $method => [$recorded, $key]) {
             $request = $recorded->request;
             self::assertSame($method, $request->method);
@@ -595,6 +606,39 @@ final class SecurityTest extends TestCase
             '$merchant->reactivate' => static fn(): mixed => Merchant::constructFrom(
                 ['object' => 'merchant', 'id' => 'mch_x'],
             )->reactivate($other),
+            'Product::create' => static fn(): mixed => Product::create(
+                ['name' => 'Remera negra', 'unit_price' => 15000],
+                $other,
+            ),
+            'Product::retrieve' => static fn(): mixed => Product::retrieve('prod_x', $other),
+            'Product::list' => static fn(): mixed => Product::list([], $other),
+            'Product::updateById' => static fn(): mixed
+                => Product::updateById('prod_x', ['unit_price' => 16500], $other),
+            '$product->update' => static fn(): mixed => Product::constructFrom(
+                ['object' => 'product', 'id' => 'prod_x'],
+            )->update(['status' => 'archived'], $other),
+            'PaymentLink::create' => static fn(): mixed => PaymentLink::create(
+                ['items' => [['product' => 'prod_x']]],
+                $other,
+            ),
+            'PaymentLink::retrieve' => static fn(): mixed
+                => PaymentLink::retrieve('plink_x', $other),
+            'PaymentLink::list' => static fn(): mixed => PaymentLink::list([], $other),
+            'PaymentLink::updateById' => static fn(): mixed
+                => PaymentLink::updateById('plink_x', ['title' => 'Remera'], $other),
+            'PaymentLink::deleteById' => static fn(): mixed
+                => PaymentLink::deleteById('plink_x', $other),
+            'PaymentLink::listPaymentsById' => static fn(): mixed
+                => PaymentLink::listPaymentsById('plink_x', [], $other),
+            '$paymentLink->update' => static fn(): mixed => PaymentLink::constructFrom(
+                ['object' => 'payment_link', 'id' => 'plink_x'],
+            )->update(['status' => 'active'], $other),
+            '$paymentLink->delete' => static fn(): mixed => PaymentLink::constructFrom(
+                ['object' => 'payment_link', 'id' => 'plink_x'],
+            )->delete($other),
+            '$paymentLink->listPayments' => static fn(): mixed => PaymentLink::constructFrom(
+                ['object' => 'payment_link', 'id' => 'plink_x'],
+            )->listPayments([], $other),
             // Las cuentas dedicadas: por CVU es closeByCvu(), porque no tienen id.
             'DedicatedAccount::create' => static fn(): mixed => DedicatedAccount::create(
                 ['amount' => 45000],
@@ -677,6 +721,30 @@ final class SecurityTest extends TestCase
                 ['coelsa_id' => 8812],
                 ['api_key' => Fixtures::OTHER_KEY],
             ),
+            true,
+        ];
+        // Un DELETE: el de un link y el de rawRequest, con la clave por llamada.
+        yield 'ApiException de paymentLinks->delete con una clave' => [
+            ApiException::class,
+            static function (MockApi $api): mixed {
+                $api->addError(503, 'API_UNAVAILABLE');
+                return $api->client()->paymentLinks->delete(
+                    Fixtures::PAYMENT_LINK_ID,
+                    ['api_key' => Fixtures::OTHER_KEY],
+                );
+            },
+            true,
+        ];
+        yield 'ApiConnectionException de un DELETE con rawRequest' => [
+            ApiConnectionException::class,
+            static function (MockApi $api): mixed {
+                $api->failWith(TransportException::network('sin red'));
+                return $api->client(config: ['max_network_retries' => 0])->rawRequest(
+                    'delete',
+                    '/v1/algo_nuevo/x',
+                    options: ['api_key' => Fixtures::OTHER_KEY],
+                );
+            },
             true,
         ];
         // oauth->token no acepta api_key (no lleva Authorization): el error sale antes de mandar
@@ -839,6 +907,14 @@ final class SecurityTest extends TestCase
             \ValueError::class,
             static fn(MockApi $api): mixed => $api->client()->transfers->retrieve(
                 't',
+                ['api_key' => Fixtures::OTHER_KEY, 'idempotency_key' => 'k'],
+            ),
+            true,
+        ];
+        yield 'ValueError: una Idempotency-Key en un DELETE' => [
+            \ValueError::class,
+            static fn(MockApi $api): mixed => $api->client()->paymentLinks->delete(
+                Fixtures::PAYMENT_LINK_ID,
                 ['api_key' => Fixtures::OTHER_KEY, 'idempotency_key' => 'k'],
             ),
             true,
@@ -1380,6 +1456,78 @@ final class SecurityTest extends TestCase
             \ArgumentCountError::class,
             '$merchant->reactivate recibe 1 argumento (options), no 2',
         ];
+        yield 'products->update' => [
+            static fn(MockApi $api): mixed => $api->client()->products->update(
+                'prod_x',
+                ['unit_price' => 16500],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'products->update recibe 3 argumentos (productId, params y options), no 4',
+        ];
+        yield 'Product::updateById' => [
+            static fn(MockApi $api): mixed => Product::updateById(
+                'prod_x',
+                ['unit_price' => 16500],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'Product::updateById recibe 3 argumentos (productId, params y options), no 4',
+        ];
+        yield 'paymentLinks->create' => [
+            static fn(MockApi $api): mixed => $api->client()->paymentLinks->create(
+                ['items' => [['product' => 'prod_x']]],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'paymentLinks->create recibe 2 argumentos (params y options), no 3',
+        ];
+        yield 'paymentLinks->delete' => [
+            static fn(MockApi $api): mixed => $api->client()->paymentLinks->delete(
+                'plink_x',
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'paymentLinks->delete recibe 2 argumentos (paymentLinkId y options), no 3',
+        ];
+        yield 'PaymentLink::deleteById' => [
+            static fn(MockApi $api): mixed => PaymentLink::deleteById(
+                'plink_x',
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'PaymentLink::deleteById recibe 2 argumentos (paymentLinkId y options), no 3',
+        ];
+        yield 'PaymentLink::listPaymentsById' => [
+            static fn(MockApi $api): mixed => PaymentLink::listPaymentsById(
+                'plink_x',
+                [],
+                [],
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \ArgumentCountError::class,
+            'PaymentLink::listPaymentsById recibe 3 argumentos (paymentLinkId, params y options), '
+                . 'no 4',
+        ];
+        yield '$paymentLink->delete' => [
+            static fn(MockApi $api): mixed => PaymentLink::constructFrom(
+                ['object' => 'payment_link', 'id' => 'plink_x'],
+            )->delete([], ['api_key' => Fixtures::OTHER_KEY]),
+            \ArgumentCountError::class,
+            '$paymentLink->delete recibe 1 argumento (options), no 2',
+        ];
+        yield '$paymentLink->listPayments' => [
+            static fn(MockApi $api): mixed => PaymentLink::constructFrom(
+                ['object' => 'payment_link', 'id' => 'plink_x'],
+            )->listPayments([], [], ['api_key' => Fixtures::OTHER_KEY]),
+            \ArgumentCountError::class,
+            '$paymentLink->listPayments recibe 2 argumentos (params y options), no 3',
+        ];
         yield 'dedicatedAccounts->close' => [
             static fn(MockApi $api): mixed => $api->client()->dedicatedAccounts->close(
                 Fixtures::DEDICATED_ACCOUNT_CVU,
@@ -1578,6 +1726,50 @@ final class SecurityTest extends TestCase
             ),
             \TypeError::class,
             'payments->merchants->list no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        yield 'api_key entre los parámetros de products->create' => [
+            static fn(MockApi $api): mixed => $api->client()->products->create(
+                ['name' => 'Remera', 'unit_price' => 15000, 'api_key' => Fixtures::OTHER_KEY],
+            ),
+            \TypeError::class,
+            'products->create no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        yield 'apiKey entre los parámetros de $product->update' => [
+            static fn(MockApi $api): mixed => Product::constructFrom(
+                ['object' => 'product', 'id' => 'prod_x'],
+            )->update(['apiKey' => Fixtures::OTHER_KEY]),
+            \TypeError::class,
+            'products->update no acepta apiKey entre los parámetros: va en las opciones',
+        ];
+        yield 'api_key entre los parámetros de PaymentLink::create' => [
+            static fn(MockApi $api): mixed => PaymentLink::create(
+                ['items' => [['product' => 'prod_x']], 'api_key' => Fixtures::OTHER_KEY],
+            ),
+            \TypeError::class,
+            'paymentLinks->create no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        // También adentro de un ítem o de un objeto.
+        yield 'api_key en un ítem de paymentLinks->create' => [
+            static fn(MockApi $api): mixed => $api->client()->paymentLinks->create(
+                ['items' => [['product' => 'prod_x', 'api_key' => Fixtures::OTHER_KEY]]],
+            ),
+            \TypeError::class,
+            'items[0] no acepta api_key entre los parámetros: va en las opciones',
+        ];
+        yield 'apiKey en el collect de $paymentLink->update' => [
+            static fn(MockApi $api): mixed => PaymentLink::constructFrom(
+                ['object' => 'payment_link', 'id' => 'plink_x'],
+            )->update(['collect' => ['email' => true, 'apiKey' => Fixtures::OTHER_KEY]]),
+            \TypeError::class,
+            'collect no acepta apiKey entre los parámetros: va en las opciones',
+        ];
+        yield 'api_key entre los filtros de paymentLinks->listPayments' => [
+            static fn(MockApi $api): mixed => $api->client()->paymentLinks->listPayments(
+                'plink_x',
+                ['api_key' => Fixtures::OTHER_KEY],
+            ),
+            \TypeError::class,
+            'paymentLinks->listPayments no acepta api_key entre los parámetros: va en las opciones',
         ];
         yield 'apiKey entre los parámetros de DedicatedAccount::create' => [
             static fn(MockApi $api): mixed => DedicatedAccount::create(
@@ -2172,9 +2364,14 @@ final class SecurityTest extends TestCase
             'WEBHOOK_SECRET' => Fixtures::WEBHOOK_SECRET,
             'PROXY_PASSWORD' => self::PROXY_PASSWORD,
         ];
-        foreach ($shown as $how => $text) {
-            foreach ($secrets as $name => $secret) {
-                self::assertStringNotContainsString($secret, $text, "{$how} muestra {$name}.");
+        // Todos los textos juntos: una aserción por texto y por secreto eran más de 200 por test, y
+        // con Xdebug alargaban mucho la cobertura.
+        $all = implode("\n", $shown);
+        foreach ($secrets as $name => $secret) {
+            if (str_contains($all, $secret)) {
+                $has = static fn(string $text): bool => str_contains($text, $secret);
+                $where = implode(', ', array_keys(array_filter($shown, $has)));
+                self::fail("Muestran {$name}: {$where}.");
             }
         }
     }
